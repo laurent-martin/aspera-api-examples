@@ -26,6 +26,28 @@ info:
 
     **Note:** Check your Orchestrator configuration to determine which authentication mode is active.
 
+    ## Routes
+
+    - Some endpoints have their own route, `/api/<endpoint>`, with the HTTP method given here.
+    - Every endpoint can also be called as `/api/<endpoint>/<id>` (or `/api/<endpoint>/<id>.json`), with any HTTP method, where `<id>` is its main identifier.
+      Endpoints without their own route can only be called this way. When `id` is not used by the endpoint, any value works, for example `0`.
+    - Parameters can be given in the query, or in a JSON or form body.
+
+    ## Response format
+
+    Most endpoints return XML by default.
+    For JSON, add `format=json`, or the extension `.json` to the last segment of the path (e.g. `/api/work_order_status/123.json`).
+
+    ## Errors
+
+    The error body is `<error time="..." action="..." id="...">message</error>` in XML, or `{"error": {"action", "time", "id", "description"}}` in JSON.
+    The HTTP status is:
+    - 401 for authentication errors and 403 when the user lacks permission,
+    - 404 when a resource is not found, for the endpoints that report it (`publish_workflow`, `validate_workflow`, `delete_workflow`, `import_workflow` with an unknown `workflow_id`), and 409 when a workflow cannot be deleted because work orders are running,
+    - otherwise 404 when the server option `strict_api_validation` is enabled, and 200 when it is not.
+
+    Because of the last rule, an error is not always signalled by the HTTP status: check the body for `error`.
+
     ## API Endpoints
 
     The Orchestrator API provides comprehensive workflow management capabilities including:
@@ -161,6 +183,7 @@ paths:
   "/api/workflows_status":
     get:
       summary: Get workflow status
+      description: Running status of one workflow, or of all workflows when `id` is not given. Also callable as `/api/workflows_status/{id}`.
       tags:
       - Workflows
       security:
@@ -168,10 +191,10 @@ paths:
       parameters:
       - name: id
         in: query
-        required: true
+        required: false
         schema:
-          type: integer
-        description: Workflow ID
+          type: string
+        description: Workflow ID or portable ID. Not set (or `0`) returns all workflows.
       - name: format
         in: query
         schema:
@@ -179,14 +202,47 @@ paths:
           enum:
           - xml
           - json
-          default: json
+          default: xml
       responses:
         '200':
           description: Workflow status information
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  workflows:
+                    type: object
+                    properties:
+                      time:
+                        type: string
+                        description: UTC time
+                      action:
+                        type: string
+                        example: status
+                      id:
+                        type: integer
+                      workflow:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            id:
+                              type: integer
+                            name:
+                              type: string
+                            status:
+                              type: string
+                              enum:
+                              - running
+                              - not running
+                            last_activity:
+                              type: string
+                              description: Last update of the running work orders, or `-`
         '401':
           "$ref": "#/components/responses/UnauthorizedError"
-        '404':
-          description: Workflow not found
+        default:
+          "$ref": "#/components/responses/Error"
   "/api/workflow_details":
     get:
       summary: Get detailed workflow information
@@ -273,6 +329,12 @@ paths:
   "/api/import_workflow":
     post:
       summary: Import a workflow
+      description: |
+        Creates a new workflow from the uploaded file, or a new revision of an existing workflow when `workflow_id` is given.
+
+        The response body is always JSON, also with `format=xml` (only the content type changes).
+        Two further 200 responses report that nothing was imported: plugins that could not be enabled, and dependencies (sub-workflows, remote nodes) that are listed but not packed in the file.
+        Import errors are returned with status 500 (not 400).
       tags:
       - Workflows
       security:
@@ -295,6 +357,9 @@ paths:
                   type: string
                   description: File name including extension (.wkf or .yml)
                   example: my_workflow.wkf
+                workflow_id:
+                  type: string
+                  description: Optional ID or portable ID of an existing workflow. The file is then added as a new revision of that workflow instead of creating a new one.
                 folder_id:
                   type: integer
                   description: Optional folder ID to import into
@@ -314,26 +379,220 @@ paths:
                   default: xml
       responses:
         '200':
-          description: Workflow imported successfully
-        '400':
-          description: Invalid workflow data or missing parameters
+          description: The imported workflow, or details of what prevented the import
+          content:
+            application/json:
+              schema:
+                oneOf:
+                - title: Imported
+                  type: object
+                  properties:
+                    workflow:
+                      "$ref": "#/components/schemas/Workflow"
+                - title: Plugins could not be enabled
+                  type: object
+                  properties:
+                    plugins:
+                      type: array
+                      items:
+                        type: string
+                    missing_deps:
+                      type: array
+                      items:
+                        type: string
+                - title: Dependencies not packed in the file
+                  type: object
+                  properties:
+                    dependencies:
+                      type: object
+                      additionalProperties: true
+                    file:
+                      type: string
+                    workflow:
+                      "$ref": "#/components/schemas/Workflow"
+        '401':
+          "$ref": "#/components/responses/UnauthorizedError"
+        '404':
+          description: The workflow given in `workflow_id` does not exist
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        '500':
+          description: Import failed (invalid file name, missing file, corrupted or incompatible file)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                    example: Internal server error
+                  message:
+                    type: string
+                  details:
+                    type: string
+                    description: Exception message
+  "/api/upload_workflow_file":
+    post:
+      summary: Upload a workflow file without importing it
+      description: Stores the file on the Orchestrator host and returns its path, to be used as `file` of find_constraints or as `filename` of import_with_constraints.
+      tags:
+      - Workflows
+      security:
+      - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required:
+              - import_file
+              properties:
+                import_file:
+                  type: string
+                  format: binary
+                  description: The workflow file (.wkf or .yml)
+                import_file_name:
+                  type: string
+                  description: Optional file name ending with .wkf or .yml (default is the name of the uploaded file)
+                format:
+                  type: string
+                  enum:
+                  - xml
+                  - json
+                  default: xml
+      responses:
+        '200':
+          description: 'JSON {"filename": "<path on the Orchestrator host>"}'
+        '401':
+          "$ref": "#/components/responses/UnauthorizedError"
+  "/api/validate_workflow":
+    get:
+      summary: Validate a workflow
+      description: Runs the designer validation on the latest whiteboard of the workflow. Like in the designer, a whiteboard without error is flagged error_free, which is required to publish it. Also callable as /api/validate_workflow/{id}.
+      tags:
+      - Workflows
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: id
+        in: query
+        required: true
+        schema:
+          type: string
+        description: Workflow ID or portable ID
+      - name: format
+        in: query
+        schema:
+          type: string
+          enum:
+          - xml
+          - json
+          default: xml
+      responses:
+        '200':
+          description: 'JSON {"workflow_id", "valid", "errors": [{"xml_step_name", "xml_step_id", "message"}, ...]}'
+        '401':
+          "$ref": "#/components/responses/UnauthorizedError"
+        '404':
+          description: Workflow not found, or without whiteboard
+  "/api/workflow/{id}":
+    delete:
+      summary: Delete a workflow
+      description: Deletes the workflow, its revisions and its dependents. Fails with 409 when work orders of the workflow are running. Also callable with any method as /api/delete_workflow/{id}.
+      tags:
+      - Workflows
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+        description: Workflow ID or portable ID
+      - name: format
+        in: query
+        schema:
+          type: string
+          enum:
+          - xml
+          - json
+          default: xml
+      responses:
+        '200':
+          description: 'JSON {"status": "success", "workflow_name", "workflow_id"}'
+        '401':
+          "$ref": "#/components/responses/UnauthorizedError"
+        '403':
+          description: The user cannot edit the workflow
+        '404':
+          description: Workflow not found
+        '409':
+          description: Work orders of the workflow are running
+  "/api/folders_list":
+    get:
+      summary: List folders
+      tags:
+      - Workflows
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: format
+        in: query
+        schema:
+          type: string
+          enum:
+          - xml
+          - json
+          default: xml
+      responses:
+        '200':
+          description: 'JSON {"folders": {"time", "action", "id", "folder": [{"id", "name", "parent_id" (null at top level), "full_name"}, ...]}}'
         '401':
           "$ref": "#/components/responses/UnauthorizedError"
   "/api/find_constraints":
     get:
       summary: Find workflow import constraints
+      description: Analyzes a workflow file present on the Orchestrator host. Returns the array of six objects expected by import_with_constraints, with the possible choices for each conflict.
       tags:
       - Workflows
       security:
       - bearerAuth: []
+      parameters:
+      - name: file
+        in: query
+        required: true
+        schema:
+          type: string
+        description: Path of the workflow file (.yml or .wkf) on the Orchestrator host
+      - name: wf_id
+        in: query
+        schema:
+          type: integer
+        description: ID of an existing workflow, to import the file as a new revision of it
       responses:
         '200':
-          description: List of constraints found
+          description: Array of six objects (filename, add as revision, subwf constraints, action template constraints, remote node constraints, missing plugins / Auto-enable missing plugins?). Each constraints object maps a name to the list of possible choices.
+          content:
+            application/json:
+              schema:
+                type: array
+                minItems: 6
+                maxItems: 6
+                items:
+                  type: object
+                  additionalProperties: true
         '401':
           "$ref": "#/components/responses/UnauthorizedError"
+        default:
+          "$ref": "#/components/responses/Error"
   "/api/import_with_constraints":
     post:
       summary: Import workflow with constraint resolution
+      description: Imports a workflow file present on the Orchestrator host. The body is an array of six single-key objects, in this order. "Auto-enable missing plugins?" should be a JSON boolean.
       tags:
       - Workflows
       security:
@@ -343,31 +602,57 @@ paths:
         content:
           application/json:
             schema:
-              type: object
-              required:
-              - workflow_data
-              - constraints
-              properties:
-                workflow_data:
-                  type: object
-                  description: Complete workflow definition to import
-                  example:
-                    name: My Workflow
-                    description: Workflow with constraints
-                constraints:
-                  type: object
-                  description: Constraint resolution mappings for conflicting resources
-                  example:
-                    resource_pools: {}
-                    queues: {}
-                    monitors: {}
+              type: array
+              minItems: 6
+              maxItems: 6
+              items:
+                type: object
+              example:
+              - filename: "/opt/aspera/orchestrator/var/run/orchestrator/workflows/import/my_workflow.yml"
+              - add as revision: 123
+              - subwf constraints: {}
+              - action template constraints:
+                  Search Files: Map to the existing Global Template
+              - remote node constraints:
+                  Baton: Map to the existing Remote Node
+              - Auto-enable missing plugins?: true
       responses:
         '200':
-          description: Workflow imported successfully
-        '400':
-          description: Invalid workflow data or constraints
+          description: The imported workflow, or details of what prevented the import (same shapes as `import_workflow`)
+          content:
+            application/json:
+              schema:
+                oneOf:
+                - title: Imported
+                  type: object
+                  properties:
+                    workflow:
+                      "$ref": "#/components/schemas/Workflow"
+                - title: Plugins could not be enabled
+                  type: object
+                  properties:
+                    plugins:
+                      type: array
+                      items:
+                        type: string
+                    missing_deps:
+                      type: array
+                      items:
+                        type: string
+                - title: Dependencies not packed in the file
+                  type: object
+                  properties:
+                    dependencies:
+                      type: object
+                      additionalProperties: true
+                    file:
+                      type: string
+                    workflow:
+                      "$ref": "#/components/schemas/Workflow"
         '401':
           "$ref": "#/components/responses/UnauthorizedError"
+        default:
+          "$ref": "#/components/responses/Error"
   "/api/publish_workflow":
     post:
       summary: Publish a workflow
@@ -383,6 +668,12 @@ paths:
           type: string
         description: Workflow ID or portable ID
         example: '123'
+      - name: validate
+        in: query
+        schema:
+          type: boolean
+          default: false
+        description: Run the designer validation first. When it reports errors, the workflow is not published and the response is 422 with the list of errors.
       - name: format
         in: query
         schema:
@@ -394,13 +685,35 @@ paths:
         description: Response format
       responses:
         '200':
-          description: Workflow published successfully
-        '400':
-          description: Invalid workflow ID
+          description: true or false (JSON), or <WorkflowPublish><Success>true</Success></WorkflowPublish> (XML). false when the whiteboard has no error_free value.
+          content:
+            application/json:
+              schema:
+                type: boolean
         '401':
           "$ref": "#/components/responses/UnauthorizedError"
         '404':
           description: Workflow not found
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        '422':
+          description: With `validate=true`, the validation reported errors and nothing was published
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  published:
+                    type: boolean
+                    example: false
+                  errors:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties:
+                        type: string
   "/api/work_orders_list":
     get:
       summary: List work orders
@@ -504,6 +817,10 @@ paths:
   "/api/work_order_output":
     get:
       summary: Get work order output
+      description: |
+        All outputs of a work order, the outputs of one step (`step_name`), or the outputs of a given name (`variable_name`).
+        With both `step_name` and `variable_name`, JSON returns the value only.
+        Format `text` (or `string`) returns the values, one per line.
       tags:
       - Work Orders
       security:
@@ -514,12 +831,53 @@ paths:
         required: true
         schema:
           type: integer
-        description: Work order ID
+        description: Work order ID (also accepted as `workorder_id`, which takes precedence, or in the path)
+      - name: step_name
+        in: query
+        schema:
+          type: string
+        description: Only the outputs of this step
+      - name: variable_name
+        in: query
+        schema:
+          type: string
+        description: Only the outputs with this name
+      - name: detailed
+        in: query
+        schema:
+          type: string
+          enum:
+          - 'true'
+          - 'false'
+        description: 'JSON: also the variable type, value type, work order ID and status of each output'
+      - name: format
+        in: query
+        schema:
+          type: string
+          enum:
+          - xml
+          - json
+          - text
+          - string
+          default: xml
       responses:
         '200':
           description: Work order output data
+          content:
+            application/json:
+              schema:
+                description: |
+                  - Default: object `{"<step name>:<output name>": <value>}`
+                  - With `detailed=true`: array of objects with the value plus `variable_type`, `value_type`, `<work order name>:WorkOrder_ID` and `<work order name>:WorkOrder_Status`
+                  - With both `step_name` and `variable_name`: the value only (any type)
+            text/plain:
+              schema:
+                type: string
+                description: Format `text` or `string`, one value per line
         '401':
           "$ref": "#/components/responses/UnauthorizedError"
+        default:
+          "$ref": "#/components/responses/Error"
   "/api/work_order_cancel":
     get:
       summary: Cancel a work order
@@ -576,9 +934,27 @@ paths:
         schema:
           type: integer
         description: Work order ID
+      - name: format
+        in: query
+        schema:
+          type: string
+          enum:
+          - xml
+          - json
+          default: xml
+        description: Response format. Defaults to xml. Can also be set via URL extension (e.g. /api/work_order_destroy.json).
       responses:
         '200':
           description: Work order destroyed successfully
+          content:
+            application/xml:
+              schema:
+                type: string
+              example: <?xml version="1.0"?><work_order_destroy>Work order '674' was deleted</work_order_destroy>
+            application/json:
+              schema:
+                type: string
+              example: Work order '674' was deleted
         '401':
           "$ref": "#/components/responses/UnauthorizedError"
   "/api/initiate":
@@ -588,11 +964,21 @@ paths:
         Starts a new work order for the specified workflow.
 
         Runtime input values must be passed under the `external_parameters` key.
+        With format `json`, the keys of a JSON body are also merged into the runtime parameters.
         To discover what parameters a workflow accepts, call `/api/workflow_inputs_spec?id={workflow_id}` first.
+        The workflow can also be given in the path, `/api/initiate/{workflow_id}`.
 
         **Response format:** defaults to XML. To receive JSON, append `?format=json` to the URL or use the `.json` extension (e.g. `/api/initiate.json`).
 
-        Error responses follow the same format as success responses (XML or JSON depending on the requested format).
+        **JSON responses:**
+        - Asynchronous: `{"work_order": {...}}` with `work_steps` (empty) and `parameters`.
+        - Synchronous, without explicit output: `{"work_order": {...}, "work_steps": [...], "parameters": {...}}`.
+        - With `explicit_output` or `explicit_output_step` and `explicit_output_variable`: only the JSON value of that output (any type).
+        - With `wo_id_only=true`: only the work order ID, as plain text.
+        - Missing required parameters: status 400 and `{"work_order": {...}, "missing_parameters": [...]}`.
+        - Workflow not found or not published: status 400 and the error body described in the introduction.
+
+        The HTTP status of a finished work order can be changed with `on_error_return_code` and `on_failed_return_code`.
       parameters:
       - name: format
         in: query
@@ -603,6 +989,67 @@ paths:
           - json
           default: xml
         description: Response format. Defaults to xml. Can also be set via URL extension (e.g. /api/initiate.json).
+      - name: synchronous
+        in: query
+        schema:
+          type: string
+          enum:
+          - 'true'
+          - 'false'
+        description: "`true`: wait for the work order to end before responding"
+      - name: timeout
+        in: query
+        schema:
+          type: integer
+          minimum: 0
+        description: With `synchronous`, maximum wait in seconds (0 or not set means no limit)
+      - name: explicit_output
+        in: query
+        schema:
+          type: string
+        description: Return only this output, as `<step name>:<output name>`
+      - name: explicit_output_step
+        in: query
+        schema:
+          type: string
+        description: Return only an output of this step (with `explicit_output_variable`)
+      - name: explicit_output_variable
+        in: query
+        schema:
+          type: string
+        description: Name of the output to return (with `explicit_output_step`)
+      - name: on_error_return_code
+        in: query
+        schema:
+          type: integer
+        description: HTTP status to return when the work order ends with status `Error`
+      - name: on_failed_return_code
+        in: query
+        schema:
+          type: integer
+        description: HTTP status to return when the work order ends with status `Failed`
+      - name: tags
+        in: query
+        style: form
+        explode: false
+        schema:
+          type: array
+          items:
+            type: string
+        description: Comma-separated tags of the work order
+      - name: preemptive_level
+        in: query
+        schema:
+          type: integer
+        description: Priority of the work order (its opposite is used)
+      - name: wo_id_only
+        in: query
+        schema:
+          type: string
+          enum:
+          - 'true'
+          - 'false'
+        description: "`true`: return only the work order ID, as plain text"
       tags:
       - Work Orders
       security:
@@ -617,9 +1064,9 @@ paths:
               - workflow_id
               properties:
                 workflow_id:
-                  type: integer
-                  description: ID of the workflow to execute
-                  example: 123
+                  type: string
+                  description: ID or portable ID of the workflow to execute (a name is not accepted)
+                  example: '123'
                 external_parameters:
                   type: object
                   description: |
@@ -634,48 +1081,52 @@ paths:
                     bitrate: 5000k
       responses:
         '200':
-          description: Work order initiated successfully
+          description: Work order initiated (or the status given by `on_error_return_code` / `on_failed_return_code` for a finished work order)
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  work_order_id:
-                    type: integer
-                    description: ID of the newly created work order
-                    example: 456
-                  status:
-                    type: string
-                    description: Initial status of the work order
-                    example: queued
-                    enum:
-                    - queued
-                    - running
-              example:
-                work_order_id: 456
-                status: queued
+                oneOf:
+                - title: Work order
+                  type: object
+                  properties:
+                    work_order:
+                      "$ref": "#/components/schemas/WorkOrder"
+                    work_steps:
+                      type: array
+                      description: Empty unless `synchronous` is true
+                      items:
+                        type: object
+                        additionalProperties: true
+                    parameters:
+                      type: object
+                      description: Runtime parameters of the work order
+                      additionalProperties: true
+                - title: Output value
+                  description: With `explicit_output`, or `explicit_output_step` and `explicit_output_variable`. The JSON value of the output (any type).
+            text/plain:
+              schema:
+                type: string
+                description: With `wo_id_only=true`, the work order ID
         '400':
-          description: Invalid request or missing required workflow parameters
+          description: Workflow not found or not published, or missing required parameters
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  error:
-                    type: string
-                    example: 'Missing required parameter: input_file'
+                oneOf:
+                - "$ref": "#/components/schemas/Error"
+                - title: Missing parameters
+                  type: object
+                  properties:
+                    work_order:
+                      allOf:
+                      - "$ref": "#/components/schemas/WorkOrder"
+                      description: The work order, with status `Not started` and status_details `Missing required parameters`
+                    missing_parameters:
+                      type: array
+                      items:
+                        type: string
         '401':
           "$ref": "#/components/responses/UnauthorizedError"
-        '404':
-          description: Workflow not found
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  error:
-                    type: string
-                    example: Workflow with ID 123 not found
   "/api/work_step_status":
     get:
       summary: Get work step status
@@ -876,31 +1327,18 @@ paths:
       security:
       - bearerAuth: []
       parameters:
-      - name: id
+      - name: queue_name
+        in: query
+        required: true
+        schema:
+          type: string
+        description: Name of the queue
+      - name: queued_item_id
         in: query
         required: true
         schema:
           type: integer
         description: Queued item ID
-      responses:
-        '200':
-          description: Item deleted successfully
-        '401':
-          "$ref": "#/components/responses/UnauthorizedError"
-  "/api/monitor_snapshot":
-    get:
-      summary: Get monitor snapshot
-      tags:
-      - Monitors
-      security:
-      - bearerAuth: []
-      parameters:
-      - name: id
-        in: query
-        required: true
-        schema:
-          type: integer
-        description: Monitor ID
       - name: format
         in: query
         schema:
@@ -908,14 +1346,58 @@ paths:
           enum:
           - xml
           - json
-          default: json
+          default: xml
+        description: Response format. Defaults to xml. Can also be set via URL extension (e.g. /api/delete_queued_item.json).
       responses:
         '200':
-          description: Monitor snapshot data
+          description: Item deleted successfully
+          content:
+            application/xml:
+              schema:
+                type: string
+              example: <?xml version="1.0"?><DeleteQueuedItem><Success>Item with id 30 was successfully deleted.</Success></DeleteQueuedItem>
+            application/json:
+              schema:
+                type: string
+              example: Item with id 30 was successfully deleted.
         '401':
           "$ref": "#/components/responses/UnauthorizedError"
-        '404':
-          description: Monitor not found
+  "/api/monitor_snapshot":
+    get:
+      summary: Get monitor snapshot
+      description: Status of the monitors, all types or only one type. Also callable as `/api/monitor_snapshot/{type}`.
+      tags:
+      - Monitors
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: id
+        in: query
+        required: false
+        schema:
+          type: string
+          enum:
+          - workflows
+          - workorders
+          - folders
+          - nodes
+          - scripts
+        description: Report type, to list only the monitors of this type. Not set returns all types.
+      - name: format
+        in: query
+        schema:
+          type: string
+          enum:
+          - xml
+          - json
+          default: xml
+      responses:
+        '200':
+          description: Monitor snapshot data (`monitor_workflows`, `monitor_workorders`, `monitor_folders`, `monitor_nodes`, `monitor_scripts`; a type without monitor is empty)
+        '401':
+          "$ref": "#/components/responses/UnauthorizedError"
+        default:
+          "$ref": "#/components/responses/Error"
   "/api/list_monitors":
     get:
       summary: List all monitors
@@ -1014,6 +1496,11 @@ paths:
         schema:
           type: integer
         description: Task ID
+      - name: step_name
+        in: query
+        schema:
+          type: string
+        description: Name of the user input step. Required when the id is given as WO<work order id> and the work order contains several user input steps.
       responses:
         '200':
           description: Task details
@@ -1058,24 +1545,48 @@ paths:
   "/api/plugin_version":
     get:
       summary: Get plugin version information
+      description: Versions of all plugins, or of one plugin when `id` is given. Also callable as `/api/plugin_version/{name}`.
       tags:
       - Plugins
       security:
       - bearerAuth: []
       parameters:
-      - name: plugin_name
+      - name: id
         in: query
-        required: true
+        required: false
         schema:
           type: string
-        description: Plugin name
+        description: Plugin name (action type), e.g. `ascp client`. Not set lists all plugins.
+      - name: format
+        in: query
+        schema:
+          type: string
+          enum:
+          - xml
+          - json
+          default: xml
       responses:
         '200':
           description: Plugin version information
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  Plugin:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        name:
+                          type: string
+                        version:
+                          type: string
+                          example: 1.2.3
         '401':
           "$ref": "#/components/responses/UnauthorizedError"
-        '404':
-          description: Plugin not found
+        default:
+          "$ref": "#/components/responses/Error"
   "/api/reload_plugin":
     get:
       summary: Reload a plugin
@@ -1291,25 +1802,42 @@ paths:
           "$ref": "#/components/responses/UnauthorizedError"
   "/api/remote_node_ping":
     get:
-      summary: Ping a remote node
+      summary: Version and platform of this Orchestrator
+      description: Used by other Orchestrator instances (federation) to query this one. It does not concern the remote nodes defined in this Orchestrator, and takes no identifier.
       tags:
       - Remote Nodes
       security:
       - bearerAuth: []
       parameters:
-      - name: id
+      - name: format
         in: query
-        required: true
         schema:
-          type: integer
-        description: Remote node ID
+          type: string
+          enum:
+          - xml
+          - json
+          default: xml
       responses:
         '200':
-          description: Ping successful
+          description: Orchestrator information
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  remote_orchestrator_info:
+                    type: object
+                    properties:
+                      orchestrator-version:
+                        type: string
+                      platform:
+                        type: string
+                      engine_id:
+                        type: integer
         '401':
           "$ref": "#/components/responses/UnauthorizedError"
-        '404':
-          description: Remote node not found
+        default:
+          "$ref": "#/components/responses/Error"
   "/api/test_step":
     get:
       summary: Launch test cases for a workflow step
@@ -1365,7 +1893,7 @@ paths:
       summary: Get test step status
       description: |
         Poll the status of a test run previously launched by `/api/test_step`.
-        The `id` parameter must be the **Test_run_id UUID** returned by that call â€” not a numeric workflow or step ID.
+        The `id` parameter must be the **Test_run_id UUID** returned by that call — not a numeric workflow or step ID.
       tags:
       - Testing
       security:
@@ -1422,7 +1950,24 @@ paths:
       - name: workflow_id
         in: query
         schema:
-          type: integer
+          type: string
+        description: Workflow ID, or comma-separated list of workflow IDs
+      - name: step_id
+        in: query
+        schema:
+          type: string
+        description: Step ID, or comma-separated list of step IDs
+      - name: step_type
+        in: query
+        schema:
+          type: string
+        description: Step type, or comma-separated list of step types (e.g. CustomRuby). Surrounding quotes are accepted and ignored.
+      - name: date
+        in: query
+        schema:
+          type: string
+          format: date
+        description: Return hourly statistics for this day. Without it, daily statistics of the last 30 days are returned.
       responses:
         '200':
           description: Work step statistics
@@ -1630,6 +2175,7 @@ paths:
   "/api/export_workflow":
     get:
       summary: Export a workflow
+      description: Returns the workflow file (.yml), or a .wkf package with dependencies when export_with_dependencies is true.
       tags:
       - Workflows
       security:
@@ -1639,28 +2185,22 @@ paths:
         in: query
         required: true
         schema:
-          type: integer
-        description: Workflow ID to export
-      - name: format
+          type: string
+        description: Workflow ID or portable ID (also accepted in the path, /api/export_workflow/{id})
+      - name: export_with_dependencies
         in: query
         schema:
-          type: string
-          enum:
-          - xml
-          - json
-          - yaml
-          default: json
-        description: Export format
+          type: boolean
+          default: false
+        description: Export a .wkf package with sub-workflows and remote nodes
       responses:
         '200':
-          description: Workflow exported successfully
+          description: The workflow file
           content:
-            application/xml:
+            application/octet-stream:
               schema:
                 type: string
-            application/json:
-              schema:
-                type: object
+                format: binary
         '401':
           "$ref": "#/components/responses/UnauthorizedError"
         '404':
@@ -1747,10 +2287,21 @@ paths:
   "/api/create_user":
     post:
       summary: Create a new user
+      description: The request body must be a JSON object. The response is JSON unless format is xml. Errors (invalid body, existing login, unknown group) are returned by the generic API error handler.
       tags:
       - Users
       security:
       - bearerAuth: []
+      parameters:
+      - name: format
+        in: query
+        schema:
+          type: string
+          enum:
+          - json
+          - xml
+          default: json
+        description: Response format
       requestBody:
         required: true
         content:
@@ -1758,32 +2309,49 @@ paths:
             schema:
               type: object
               required:
-              - username
+              - login
               - password
               - email
               properties:
-                username:
+                login:
                   type: string
-                  description: Unique username for login
+                  description: Unique login of the user
                   example: john.doe
-                  minLength: 3
-                  maxLength: 50
                 password:
                   type: string
                   format: password
                   description: User password (must meet security requirements)
                   example: "*********"
-                  minLength: 8
                 email:
                   type: string
                   format: email
                   description: User email address
                   example: john.doe@example.com
-                full_name:
+                first_name:
                   type: string
-                  description: Full name of the user
-                  example: John Doe
-                  maxLength: 100
+                  example: John
+                last_name:
+                  type: string
+                  example: Doe
+                phone:
+                  type: string
+                SMS:
+                  type: string
+                is_active:
+                  type: boolean
+                  default: false
+                require_password_change_on_login:
+                  type: boolean
+                  default: false
+                alternate_emails:
+                  type: array
+                  items:
+                    type: string
+                groups:
+                  type: array
+                  description: Names of existing groups to add the user to
+                  items:
+                    type: string
       responses:
         '200':
           description: User created successfully
@@ -1792,14 +2360,12 @@ paths:
               schema:
                 type: object
                 properties:
-                  user_id:
-                    type: integer
-                    example: 789
-                  message:
-                    type: string
-                    example: User created successfully
-        '400':
-          description: Invalid user data or username already exists
+                  create_user:
+                    type: object
+                    properties:
+                      success:
+                        type: string
+                        example: User 'john.doe' was successfully created.
         '401':
           "$ref": "#/components/responses/UnauthorizedError"
 components:
@@ -1809,6 +2375,154 @@ components:
       scheme: bearer
       bearerFormat: JWT
       description: JWT token obtained from /api/login endpoint
+  schemas:
+    Error:
+      type: object
+      description: 'Error of an API call in format json. In format xml: <error time="..." action="..." id="...">message</error>'
+      properties:
+        error:
+          type: object
+          properties:
+            action:
+              type: string
+              description: Called endpoint
+            time:
+              type: string
+              description: UTC time
+            id:
+              type: string
+              description: The id of the call, or 0
+            description:
+              type: string
+              description: Error message
+    Workflow:
+      type: object
+      description: Workflow (database record)
+      properties:
+        id:
+          type: integer
+        name:
+          type: string
+        portable_id:
+          type: string
+          nullable: true
+        created_by:
+          type: integer
+          nullable: true
+          description: User ID
+        folder_id:
+          type: integer
+          nullable: true
+        generated_from:
+          type: integer
+          nullable: true
+          description: Published whiteboard, null for a draft
+        revision_id:
+          type: integer
+          nullable: true
+          description: Published revision
+        label:
+          type: string
+          nullable: true
+        run_as:
+          type: string
+          nullable: true
+        source_revision:
+          type: string
+          nullable: true
+        comments:
+          type: string
+          nullable: true
+        description:
+          type: string
+          nullable: true
+        tags:
+          type: string
+          nullable: true
+        templates:
+          type: string
+          nullable: true
+        max_running:
+          type: integer
+          nullable: true
+        cleanup_after_days:
+          type: integer
+          nullable: true
+        purge_after_days:
+          type: integer
+          nullable: true
+        user_lock:
+          type: boolean
+          nullable: true
+        locked_by:
+          type: integer
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    WorkOrder:
+      type: object
+      description: Work order (database record)
+      properties:
+        id:
+          type: integer
+        name:
+          type: string
+          nullable: true
+        workflow_id:
+          type: integer
+          nullable: true
+        workflow_revision_id:
+          type: integer
+          nullable: true
+        workflow_name:
+          type: string
+          nullable: true
+        launched_by:
+          type: integer
+          nullable: true
+          description: User ID
+        initiated_by:
+          type: integer
+          nullable: true
+          description: User ID
+        priority:
+          type: integer
+          nullable: true
+        label:
+          type: string
+          nullable: true
+        status:
+          type: string
+          nullable: true
+          example: In Progress
+        status_details:
+          type: string
+          nullable: true
+        comments:
+          type: string
+          nullable: true
+        tags:
+          type: string
+          nullable: true
+          description: Tags separated by '|', e.g. '|tag1|tag2|'
+        initiate_date:
+          type: string
+          format: date-time
+          nullable: true
+        completion_date:
+          type: string
+          format: date-time
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
   responses:
     UnauthorizedError:
       description: Authentication required or token invalid
@@ -1820,6 +2534,12 @@ components:
               error:
                 type: string
                 example: Unauthorized
+    Error:
+      description: 'Error: status 403 when access is denied, 404 when the server option strict_api_validation is set, else 200 (see Errors in the introduction)'
+      content:
+        application/json:
+          schema:
+            "$ref": "#/components/schemas/Error"
 tags:
 - name: Authentication
   description: Obtain JWT tokens for API access. All other endpoints require authentication.
