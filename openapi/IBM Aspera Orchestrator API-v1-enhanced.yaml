@@ -6,7 +6,7 @@ info:
     name: (c) IBM. All rights reserved
     url: https://ibm.com
   description: |
-    API documentation for Aspera Orchestrator 4.1.6, checked against its source code (`config/routes.rb` and `ApiController`).
+    API documentation for Aspera Orchestrator 4.1.7, checked against its source code (`config/routes.rb` and `ApiController`).
 
     ## Authentication
 
@@ -34,18 +34,37 @@ info:
 
     - Some endpoints have their own route, `/api/<endpoint>`, with the HTTP method given here.
     - Every endpoint can also be called as `/api/<endpoint>/<id>`, with any HTTP method, where `<id>` is its main identifier.
-      Endpoints without their own route can only be called this way: when `id` is not used by the endpoint, any value works, for example `0`.
+      When `id` is not used by the endpoint, any value works, for example `0`.
+    - With GET, `/<id>` can always be omitted, e.g. `/api/work_step_stats`.
     - Parameters can be given in the query, or in a JSON or form body.
 
     ## Response format
 
     Most endpoints return XML by default.
     For JSON, add `format=json`, or the extension `.json` to the last segment of the path (e.g. `/api/work_order_status/123.json`).
+    Since 4.1.7, the header `Accept: application/json` (first media type of the header) also selects JSON when no format is given, except for `/api/initiate`.
 
     ## Errors
 
-    Errors are returned with HTTP status 200, or 404 when the server option `strict_api_validation` is set.
-    The body is `<error time=... action=... id=...>message and backtrace</error>`, or in JSON `{"error": {"action": ..., "time": ..., "id": ..., "description": ...}}`.
+    The body is `<error time=... action=... id=...>message</error>`, or in JSON `{"error": {"action": ..., "time": ..., "id": ..., "description": ...}}`.
+    The HTTP status is:
+
+    - 401 for an authentication error, 403 when the user lacks the permission
+    - 404 when the workflow does not exist (`publish_workflow`, `validate_workflow`, `delete_workflow`, `workflow_id` of `import_workflow`)
+    - 409 when a workflow cannot be deleted because it has running work orders
+    - 429 when a limit is exceeded (see below)
+    - for other errors: 404 when the server option `strict_api_validation` is set, else 200
+
+    Because of the last rule, check the body for `error`, even with status 200.
+
+    ## Limits
+
+    Since 4.1.7, the server limits the use of the API, with status 429 and the header `Retry-After` (seconds) when a limit is exceeded:
+
+    - Requests per minute from one client IP address, on all endpoints: server option `api_rate_limit`, 600 by default, 0 for no limit.
+    - Calls of `/api/initiate` with `synchronous=true` waiting at the same time: server option `api_max_sync_initiate`, 2 by default, 0 for no limit.
+
+    Each node of a high availability cluster counts separately.
 servers:
   - url: https://158.176.9.141/aspera/orchestrator
     description: 'Configured host: 158.176.9.141'
@@ -516,7 +535,12 @@ paths:
     post:
       operationId: import_workflow
       summary: Import a workflow
-      description: Always creates a new workflow. The response is the new workflow as JSON, whatever the format.
+      description: |
+        Creates a new workflow, or a new revision of an existing workflow when `workflow_id` is given.
+
+        The response body is JSON, whatever the format.
+        A response with status 200 and without a workflow ID tells that nothing was imported: plugins could not be enabled, or the dependencies of the workflow are not in the file.
+        With `publish_workflow`, these cases give the status 500.
       tags:
         - Workflows
       requestBody:
@@ -536,16 +560,20 @@ paths:
                   description: The workflow file to import (.wkf or .yml)
                 import_file_name:
                   type: string
-                  pattern: ^.*(wkf|yml)$
-                  description: File name ending with `wkf` or `yml`. The file is saved under this name in the import folder of the server.
+                  pattern: ^.*\.(wkf|yml)$
+                  description: File name ending with `.wkf` or `.yml`, without folder. The file is saved under this name in the import folder of the server.
                   examples:
                     - my_workflow.wkf
+                workflow_id:
+                  type: string
+                  description: 'ID or portable ID of an existing workflow: the file is added as a new revision of it (since 4.1.7). Requires the permission to edit the workflow.'
                 folder_id:
                   type: integer
                   description: Folder of the new workflow
                 link_to_subworkflows:
-                  type: string
-                  description: Link to existing sub-workflows instead of importing them. Any value, including `false`, is taken as true.
+                  type: boolean
+                  default: false
+                  description: Link to existing sub-workflows instead of importing them. Before 4.1.7, any value, including `false`, was taken as true.
                 publish_workflow:
                   type: string
                   description: '`true` or `1` to publish the workflow after import. Default: server option `publish_api_imported_workflow`.'
@@ -558,13 +586,15 @@ paths:
                   default: xml
       responses:
         '200':
-          description: The new workflow (JSON)
+          description: The imported workflow, or what prevented the import (JSON)
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Workflow'
+                $ref: '#/components/schemas/WorkflowImportResult'
         '401':
           $ref: '#/components/responses/UnauthorizedError'
+        '404':
+          $ref: '#/components/responses/WorkflowNotFound'
         default:
           $ref: '#/components/responses/Error'
         '500':
@@ -584,11 +614,67 @@ paths:
                   details:
                     type: string
                     description: Error message
+  /api/upload_workflow_file:
+    post:
+      operationId: upload_workflow_file
+      summary: Upload a workflow file without importing it
+      description: |
+        Since 4.1.7. Saves a workflow file on the Orchestrator host, and returns its path.
+        Give this path in `file` of `find_constraints`, then in `filename` of `import_with_constraints`.
+      tags:
+        - Workflows
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              description: Workflow file
+              type: object
+              required:
+                - import_file
+              properties:
+                import_file:
+                  type: string
+                  contentMediaType: application/octet-stream
+                  description: The workflow file (.wkf or .yml)
+                import_file_name:
+                  type: string
+                  pattern: ^.*\.(wkf|yml)$
+                  description: 'File name ending with `.wkf` or `.yml`. Default: name of the uploaded file.'
+                  examples:
+                    - my_workflow.wkf
+                format:
+                  description: Response format
+                  type: string
+                  enum:
+                    - xml
+                    - json
+                  default: xml
+      responses:
+        '200':
+          description: Path of the file. In XML, the root element is `UploadWorkflowFile`.
+          content:
+            application/json:
+              schema:
+                description: Location of the file
+                type: object
+                required:
+                  - filename
+                properties:
+                  filename:
+                    type: string
+                    description: 'Path on the Orchestrator host, in the import folder: the file name is prefixed with random characters, and its characters other than letters, digits, `_`, `.` and `-` are replaced with `_`'
+                    examples:
+                      - /opt/aspera/orchestrator/var/run/orchestrator/workflows/import/0f1e2d3c4b5a6978_my_workflow.wkf
+        '401':
+          $ref: '#/components/responses/UnauthorizedError'
+        default:
+          $ref: '#/components/responses/Error'
   /api/find_constraints:
     get:
       operationId: find_constraints
       summary: Find workflow import constraints
-      description: 'Analyzes a workflow file present on the Orchestrator host, and returns the list expected by `import_with_constraints`, with the possible choices for each conflict with existing sub-workflows, global templates and remote nodes, and the plugins that are not enabled. The file existence is not checked: a wrong path returns the same empty lists as a file without conflict.'
+      description: 'Analyzes a workflow file present on the Orchestrator host, and returns the list expected by `import_with_constraints`, with the possible choices for each conflict with existing sub-workflows, global templates and remote nodes, and the plugins that are not enabled. Use `upload_workflow_file` to put the file on the host. An error is returned when the file does not exist (before 4.1.7: empty lists, as for a file without conflict).'
       tags:
         - Workflows
       parameters:
@@ -667,7 +753,7 @@ paths:
     post:
       operationId: import_with_constraints
       summary: Import workflow with constraint resolution
-      description: 'Imports a workflow file present on the Orchestrator host, as a new workflow or as a new revision of an existing workflow. The workflow is not published. Orchestrator does not check what `find_constraints` reports: if plugins to enable are listed and `Auto-enable missing plugins?` is not `true`, the call fails with an internal error; a conflict without choice is imported as a copy, without error. `Auto-enable missing plugins?` must be a JSON boolean: the string `"false"` is taken as true.'
+      description: 'Imports a workflow file present on the Orchestrator host, as a new workflow or as a new revision of an existing workflow. The workflow is not published. Orchestrator does not check what `find_constraints` reports: a conflict without choice is imported as a copy, without error. If plugins to enable are listed and `Auto-enable missing plugins?` is not `true`, nothing is imported and the response, with status 200, lists these plugins (before 4.1.7: status 500).'
       tags:
         - Workflows
       requestBody:
@@ -757,22 +843,22 @@ paths:
                   - Auto-enable missing plugins?: true
       responses:
         '200':
-          description: The workflow that was imported (JSON)
+          description: The imported workflow, or what prevented the import (JSON)
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Workflow'
+                $ref: '#/components/schemas/WorkflowImportResult'
         '401':
           $ref: '#/components/responses/UnauthorizedError'
         default:
           $ref: '#/components/responses/Error'
         '500':
-          description: Internal error, e.g. plugins to enable and not auto-enabled, or a file that cannot be read
+          description: Internal error
   /api/publish_workflow:
     post:
       operationId: publish_workflow
       summary: Publish a workflow
-      description: Publishes the last whiteboard revision. The result is `true`, or `false` when the whiteboard has no `error_free` value.
+      description: Publishes the last whiteboard revision. The result is `true`, or `false` when the whiteboard has no `error_free` value. To avoid this, validate the workflow first, with `validate` or with `validate_workflow`.
       tags:
         - Workflows
       parameters:
@@ -782,6 +868,12 @@ paths:
             type: string
           description: Workflow ID or portable ID (also accepted in a JSON body, or in the path `/api/publish_workflow/<id>`)
           example: '123'
+        - name: validate
+          in: query
+          schema:
+            type: boolean
+            default: false
+          description: 'Since 4.1.7: validate the workflow first (see `validate_workflow`). When there are errors, it is not published and the status is 422.'
         - $ref: '#/components/parameters/Format'
       requestBody:
         content:
@@ -803,6 +895,187 @@ paths:
                 type: boolean
         '401':
           $ref: '#/components/responses/UnauthorizedError'
+        '404':
+          $ref: '#/components/responses/WorkflowNotFound'
+        '422':
+          description: 'With `validate`: the workflow has errors and was not published. In XML: `<WorkflowPublish><Success>false</Success><Error>...</Error></WorkflowPublish>`.'
+          content:
+            application/json:
+              schema:
+                description: Result of the validation
+                type: object
+                required:
+                  - published
+                  - errors
+                properties:
+                  published:
+                    description: Always `false`
+                    type: boolean
+                    const: false
+                  errors:
+                    description: Errors of the workflow
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/WorkflowValidationError'
+        default:
+          $ref: '#/components/responses/Error'
+  /api/validate_workflow/{id}:
+    get:
+      operationId: validate_workflow
+      summary: Validate a workflow
+      description: |
+        Since 4.1.7. Validates the last whiteboard revision, as the designer does.
+        When there is no error, the whiteboard is flagged `error_free`, which `publish_workflow` requires.
+        Requires the permission to edit the workflow.
+      tags:
+        - Workflows
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: Workflow ID or portable ID (also accepted in the query, `/api/validate_workflow?id=<id>`)
+        - $ref: '#/components/parameters/Format'
+      responses:
+        '200':
+          description: 'Result of the validation, also when the workflow has errors. In XML: `<WorkflowValidation>`, with `WorkflowId`, `Valid` and one `Error` per error.'
+          content:
+            application/json:
+              schema:
+                description: Result of the validation
+                type: object
+                required:
+                  - workflow_id
+                  - valid
+                  - errors
+                properties:
+                  workflow_id:
+                    description: Workflow ID
+                    type: integer
+                  valid:
+                    description: '`true` when there is no error'
+                    type: boolean
+                  errors:
+                    description: Errors of the workflow, empty when valid
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/WorkflowValidationError'
+        '401':
+          $ref: '#/components/responses/UnauthorizedError'
+        '404':
+          $ref: '#/components/responses/WorkflowNotFound'
+        default:
+          $ref: '#/components/responses/Error'
+  /api/workflow/{id}:
+    delete:
+      operationId: delete_workflow
+      summary: Delete a workflow
+      description: |
+        Since 4.1.7. Deletes the workflow with all its revisions.
+        It is refused when the workflow has running work orders, including paused ones.
+        Requires the permission to edit the workflow.
+
+        `/api/delete_workflow/{id}` does the same with any HTTP method, including GET.
+      tags:
+        - Workflows
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: Workflow ID or portable ID
+        - $ref: '#/components/parameters/Format'
+      responses:
+        '200':
+          description: The workflow was deleted. In XML, the root element is `WorkflowDelete`.
+          content:
+            application/json:
+              schema:
+                description: The deleted workflow
+                type: object
+                required:
+                  - status
+                  - workflow_name
+                  - workflow_id
+                properties:
+                  status:
+                    description: Always `success`
+                    type: string
+                    const: success
+                  workflow_name:
+                    description: Name of the deleted workflow
+                    type: string
+                  workflow_id:
+                    description: ID of the deleted workflow
+                    type: integer
+        '401':
+          $ref: '#/components/responses/UnauthorizedError'
+        '404':
+          $ref: '#/components/responses/WorkflowNotFound'
+        '409':
+          description: The workflow has running work orders (listed in the message) and was not deleted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        default:
+          $ref: '#/components/responses/Error'
+  /api/folders_list:
+    get:
+      operationId: folders_list
+      summary: List the folders of workflows
+      description: Since 4.1.7. Lists all the folders, by ID. Use the ID of a folder in `folder_id` of `import_workflow`.
+      tags:
+        - Workflows
+      parameters:
+        - $ref: '#/components/parameters/Format'
+      responses:
+        '200':
+          description: List of folders
+          content:
+            application/json:
+              schema:
+                description: Folders
+                type: object
+                properties:
+                  folders:
+                    description: Wrapper of the list
+                    type: object
+                    properties:
+                      time:
+                        type: string
+                        description: UTC time
+                      action:
+                        description: Name of the call
+                        type: string
+                        const: list
+                      id:
+                        description: Always `0` for this call
+                        type: integer
+                      folder:
+                        description: Folders
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            id:
+                              description: Folder ID
+                              type: integer
+                            name:
+                              description: Folder name
+                              type: string
+                            parent_id:
+                              description: ID of the parent folder, `null` at the top level (empty in XML)
+                              type: [integer, 'null']
+                            full_name:
+                              description: Names of the parent folders and of the folder, separated with `->`
+                              type: string
+                              examples:
+                                - Customers->Example
+        '401':
+          $ref: '#/components/responses/UnauthorizedError'
         default:
           $ref: '#/components/responses/Error'
   /api/export_workflow/{id}:
@@ -822,8 +1095,9 @@ paths:
         - name: export_with_dependencies
           in: query
           schema:
-            type: string
-          description: Export a package with dependencies. Any non-empty value, including `false`, enables it.
+            type: boolean
+            default: false
+          description: Export a package with dependencies. Before 4.1.7, any non-empty value, including `false`, enabled it.
       responses:
         '200':
           description: The workflow file
@@ -1145,7 +1419,11 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/WorkOrder'
+                description: Wrapper of the work order
+                type: object
+                properties:
+                  work_order:
+                    $ref: '#/components/schemas/WorkOrder'
         '401':
           $ref: '#/components/responses/UnauthorizedError'
         default:
@@ -1226,7 +1504,7 @@ paths:
                 description: Confirmation message, as a JSON string
                 type: string
                 examples:
-                  - " Work order '123' was deleted"
+                  - Work order '123' was deleted
         '401':
           $ref: '#/components/responses/UnauthorizedError'
         default:
@@ -1241,6 +1519,8 @@ paths:
         Runtime input values are passed under the `external_parameters` key.
         To discover what parameters a workflow accepts, call `/api/workflow_inputs_spec/{workflow_id}` first.
         With format `json`, the keys of a JSON body are also merged into the runtime parameters.
+
+        Since 4.1.7, the workflow can also be given in the path: `/api/initiate/{workflow_id}`.
       tags:
         - Work Orders
       parameters:
@@ -1252,7 +1532,7 @@ paths:
             enum:
               - 'true'
               - 'false'
-          description: '`true`: wait for the end of the work order'
+          description: '`true`: wait for the end of the work order. Since 4.1.7, the number of calls that wait at the same time is limited (status 429, see Limits in the introduction).'
         - name: timeout
           in: query
           schema:
@@ -1318,7 +1598,7 @@ paths:
               properties:
                 workflow_id:
                   type: string
-                  description: ID, portable ID or name of the workflow to execute
+                  description: ID or portable ID of the workflow to execute
                   examples:
                     - '123'
                 external_parameters:
@@ -1374,6 +1654,8 @@ paths:
                           type: string
         '401':
           $ref: '#/components/responses/UnauthorizedError'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
   /api/work_step_status/{id}:
     get:
       operationId: work_step_status
@@ -1513,7 +1795,11 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/WorkStep'
+                description: Wrapper of the work step
+                type: object
+                properties:
+                  work_step:
+                    $ref: '#/components/schemas/WorkStep'
         '401':
           $ref: '#/components/responses/UnauthorizedError'
         default:
@@ -1870,9 +2156,9 @@ paths:
             application/json:
               schema:
                 type: string
-                description: Plain text, not JSON-encoded, although the content type is `application/json`
+                description: Confirmation message, as a JSON string (before 4.1.7, not JSON-encoded)
                 examples:
-                  - Item with id 21 was succesfully deleted.
+                  - Item with id 21 was successfully deleted.
         '401':
           $ref: '#/components/responses/UnauthorizedError'
         default:
@@ -2271,12 +2557,7 @@ paths:
           in: query
           schema:
             type: string
-          description: 'With `WO<id>`, step of the user input when the work order has several. Orchestrator 4.1.6 checks that `Step_name` is set and compares `step_name`: give both.'
-        - name: Step_name
-          in: query
-          schema:
-            type: string
-          description: Same value as `step_name` (see `step_name`)
+          description: 'With `WO<id>`, step of the user input when the work order has several. Before 4.1.7, give also `Step_name`, with the same value.'
         - $ref: '#/components/parameters/Format'
       responses:
         '200':
@@ -2625,7 +2906,7 @@ paths:
     get:
       operationId: processes_status
       summary: Status of the processes (engine, monitor, workers)
-      description: Returns the processes (engine, monitor, workers) of each Orchestrator node and whether they run.
+      description: Returns the processes (engine, monitor, workers) of each Orchestrator node and whether they run. Since 4.1.7, a node that is down is not listed.
       tags:
         - System
       parameters:
@@ -3130,7 +3411,7 @@ paths:
     get:
       operationId: work_step_stats
       summary: Work step statistics, monthly or for a day
-      description: 'Returns the text `No Statistics found. Change the filter and try again.` when there is none. The filters are inserted as is in an SQL condition (`workflow_id in (...)`): give comma-separated numbers or quoted values.'
+      description: 'Returns the text `No Statistics found. Change the filter and try again.` when there is none.'
       tags:
         - Statistics
       parameters:
@@ -3161,7 +3442,7 @@ paths:
             type: array
             items:
               type: string
-          description: Comma-separated step types, quoted (e.g. `'CustomRuby'`)
+          description: Comma-separated step types, e.g. `CustomRuby`. Quotes around a value are ignored (before 4.1.7, they were required).
         - name: date
           in: query
           schema:
@@ -3747,7 +4028,7 @@ components:
               description: The `id` of the call, or `0`
             description:
               type: string
-              description: Error message and backtrace
+              description: Error message (before 4.1.7, with the backtrace)
     Workflow:
       type: object
       description: Workflow (database record)
@@ -3817,6 +4098,79 @@ components:
           description: Last update
           type: string
           format: date-time
+    WorkflowImportResult:
+      description: Imported workflow, or what prevented the import
+      anyOf:
+        - title: Imported
+          type: object
+          required:
+            - workflow
+          properties:
+            workflow:
+              $ref: '#/components/schemas/Workflow'
+        - title: Plugins not enabled
+          description: Nothing was imported, the workflow uses plugins that are not enabled
+          type: object
+          required:
+            - plugins
+          properties:
+            plugins:
+              description: Plugins to enable
+              type: array
+              items:
+                type: string
+            missing_deps:
+              description: External dependencies missing on the host to enable the plugins, `null` when Orchestrator did not try to enable them
+              type: [array, 'null']
+              items:
+                type: string
+        - title: Dependencies not in the file
+          description: Nothing was imported, the workflow was exported without its dependencies
+          type: object
+          required:
+            - dependencies
+          properties:
+            dependencies:
+              description: Dependencies of the workflow (sub-workflows, remote nodes), by type
+              type: object
+              additionalProperties: true
+            file:
+              description: Path of the workflow file on the Orchestrator host
+              type: string
+            workflow:
+              description: Data of the workflow in the file
+              type: object
+              additionalProperties: true
+    WorkflowValidationError:
+      description: 'Error found by the validation of a workflow. The step or the parameter is given by the `xml_step_...`, `retry_step_...` or `xml_parameter_...` properties, if any. All values are strings.'
+      type: object
+      required:
+        - message
+      properties:
+        message:
+          description: Error message
+          type: string
+        xml_step_name:
+          description: Name of the step
+          type: string
+        xml_step_id:
+          description: ID of the step in the whiteboard
+          type: string
+        retry_step_name:
+          description: Name of the step, for an error on retries
+          type: string
+        retry_step_id:
+          description: ID of the step in the whiteboard, for an error on retries
+          type: string
+        xml_parameter_name:
+          description: Name of the runtime parameter
+          type: string
+        xml_parameter_type:
+          description: Type of the runtime parameter
+          type: string
+        xml_parameter_id:
+          description: ID of the runtime parameter in the whiteboard
+          type: string
     WorkOrder:
       type: object
       description: Work order (database record)
@@ -4514,7 +4868,24 @@ components:
                       - Unauthorized
               - $ref: '#/components/schemas/Error'
     Error:
-      description: 'Error: status 403 when access is denied, else 404 when the server option `strict_api_validation` is set, else 200 (see Errors in the introduction)'
+      description: 'Error: status 403 when access is denied, 429 when a limit is exceeded, else 404 when the server option `strict_api_validation` is set, else 200 (see Errors in the introduction)'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    WorkflowNotFound:
+      description: The workflow does not exist (for a validation, also when it has no whiteboard)
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    TooManyRequests:
+      description: A limit is exceeded (see Limits in the introduction)
+      headers:
+        Retry-After:
+          description: Time to wait before the next call, in seconds
+          schema:
+            type: integer
       content:
         application/json:
           schema:
@@ -4523,7 +4894,7 @@ tags:
   - name: Authentication
     description: Obtain JWT tokens for API access. All other endpoints require authentication.
   - name: Workflows
-    description: Import, export, publish and inspect workflow definitions.
+    description: Import, export, validate, publish, delete and inspect workflow definitions.
   - name: Work Orders
     description: Initiate and track workflow executions. Each work order is one execution of a workflow.
   - name: Work Steps
