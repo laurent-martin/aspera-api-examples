@@ -1712,10 +1712,167 @@ and are stored in a Redis database of HSTS together with the permissions.
 | Credentials | Access key (ID and secret, or bearer token) | Node user or access key |
 | Bearer token | Supported (required for AoC integration) | Not supported |
 | Search and browse | More powerful glob filtering | `/files/browse` and `/files/search` can be very slow on cloud storage |
+| Previews | [`/files/{id}/preview`](#file-previews) | Not available |
 
 > [!IMPORTANT]
 > Gen4 is strongly recommended for cloud-based nodes, due to significantly better performance.
 > For cloud-based nodes, always prefer `/files/{id}/files` over `/files/browse`.
+
+### List a folder in pages
+
+A folder can have a very large number of items: list it in pages.
+There are four ways to do it:
+
+| | `POST /files/browse` | `POST /files/page` | `GET /files/{id}/files` | `GET /files/{id}/files`<br/> with `Accept-Version: 4.0` |
+|---|---|---|---|---|
+| Group | Gen3 | Gen3 | Gen4 | Gen4 |
+| Node user | Yes | Yes | No | No |
+| Access key (ID and secret) | Yes | Yes | Yes | Yes |
+| Page size | `count` (default: 100) | `count` (default: 100) | `per_page` | `per_page` |
+| Next page | `skip` | `iteration_token` (body) | `page` (from 1, requires `per_page`) | `iteration_token` (query) |
+| Token of the next page | - | `next_iteration_token` (body) | - | Header `X-Aspera-Next-Iteration-Token` |
+| Total number of items | `total_count` (body) | No | Header `X-Total-Count` | No (`X-Total-Count` is `0`) |
+| Sort | `sort` | No | `sort` | No (error `400`) |
+| Filters (see below) | Type, name, size, date | Type, name | Type, name, size, date | Type, name |
+
+The two methods with an `iteration_token` are designed for large folders:
+on object storage, only the requested page is read.
+In exchange, there is no sort, no total, and no access to an arbitrary page: only the next one.
+
+For example, with Gen3 (node user or access key), the first page:
+
+```http
+POST /files/page
+
+{"path": "/folder", "count": 1000}
+```
+
+```json
+{
+  "items": [{"path": "/folder/file1", "basename": "file1", "type": "file", "size": 123, "mtime": "2026-01-31T12:00:00Z"}],
+  "item_count": 1,
+  "next_iteration_token": "<ITERATION_TOKEN>"
+}
+```
+
+Then send the same request with the token, until there is no token in the response:
+
+```text
+iteration_token = null
+loop
+    response = POST /files/page {path, count, iteration_token}
+    if response has "error"
+        raise error
+    process response.items
+    iteration_token = response.next_iteration_token
+    if iteration_token is null or empty
+        break
+```
+
+- Stop when there is no token, not when a page is empty or shorter than `count`:
+  depending on the storage, filters are applied after the page is read.
+- The token is opaque. It is Base64: encode it when it is in a query string (Gen4).
+- `count` is limited by the server (`max_response_entries` in `aspera.conf`, default: 1000).
+- `/files/page` ignores the parameters that it does not support, such as `sort` and `skip`: there is no error.
+- Both Gen3 endpoints report an error on the path (such as a folder that does not exist)
+  with the HTTP status `200` and an `error` object in the body: see [Error Handling](#error-handling).
+- On a local file system, the whole folder is read for each page:
+  pages reduce the size of the responses, not the work on the disk. Use large pages.
+
+#### Filters
+
+| | `/files/browse` | `/files/page` | `/files/{id}/files` | Version `4.0` |
+|---|---|---|---|---|
+| Name | `basenames` | `basenames` | `name`, `name_glob[]` | `name`, `name_glob[]` |
+| Name, any case | `case_sensitive: false` | No | `name_iglob[]` | Recent HSTS only |
+| Name excluded | No | `out_basenames` | `exclude_name_glob[]` (recent HSTS only) | `exclude_name_glob[]` (recent HSTS only) |
+| Type | `types` | `types` | `type` | `type` |
+| Size | `size_min`, `size_max` | No | `min_size`, `max_size` | No (error `400`) |
+| Modification time | `mtime_min`, `mtime_max` | No | `min_modified_time`, `max_modified_time` | No (error `400`) |
+
+With Gen3, filters are in the object `filters` of the body, except `case_sensitive`, which is beside it:
+
+```json
+{
+  "path": "/folder",
+  "case_sensitive": false,
+  "filters": {"types": ["file"], "basenames": ["*.mxf", "*.mov"], "size_min": 1000000, "mtime_min": "2026-01-31T00:00:00Z"}
+}
+```
+
+- A name is a pattern for the **whole** name: use `*text*` to find names that contain a text.
+- With Gen3, a file is returned if it matches **one** of the `basenames`.
+  With `/files/{id}/files`, it must match **all** the `name_glob[]`; with version `4.0`, **one** of them.
+- Set `case_sensitive` explicitly in `/files/browse`: it is `true` by default.
+- The brackets are part of the name of the Gen4 parameters: `?name_glob[]=*.mxf` (encode the query string).
+- The types are `file`, `directory` and `symbolic_link` with Gen3, `file`, `folder` and `link` with Gen4.
+- A size filter of `/files/browse` removes folders from the result.
+- A filter reduces the size of the response, but the server still reads the folder.
+  Exception: on Amazon S3 and Google storage, `/files/page` with a single name that starts with text (`report*`)
+  and `types` without `symbolic_link` (`["file", "directory"]`) lists only the objects with this prefix.
+
+To search in sub-folders, use `POST /files/search`: same filters as `/files/browse`, with `paths`, `depth_min` and `depth_max`.
+The search stops after `max_response_time_sec` (`aspera.conf`, default: 10 seconds):
+the response then has the items found so far, and an `error` object (`Search timed out`), with the HTTP status `200`.
+
+### From a path to a file ID
+
+Gen4 has no endpoint to get a file ID from a path.
+Start from the root of the access key: `GET /self` returns its `root_file_id`.
+Then, for each element of the path, find the item in its parent folder:
+
+```http
+GET /files/{parent_id}/files?name=<NAME>
+```
+
+The `id` of the item is the parent of the next element.
+Keep the file IDs (cache) to avoid one request per level each time.
+
+### File previews
+
+The Node API can return a **preview** of a file: a thumbnail (PNG) or a short video (MP4).
+It is a Gen4 endpoint: it requires an **access key** (or a bearer token) and a file ID.
+It is not available with a node user.
+
+```http
+GET /files/{id}/preview
+Accept: image/png
+```
+
+The node does **not** generate previews, it only returns files found in the **previews folder**.
+Another tool generates them:
+[`ascli preview`](https://github.com/IBM/aspera-cli), or
+[Aspera on Cloud file previews](https://github.com/IBM/aspera-on-cloud-file-previews).
+
+The previews folder is inside the storage root of the access key.
+It is configured on the server with `preview_dir`:
+
+```shell
+asconfigurator -x "server;preview_dir,previews"
+asnodeadmin --reload
+```
+
+The previews of a file are in this folder, with one file per format:
+
+```text
+previews/<FILE_ID>.asp-preview/preview.png
+previews/<FILE_ID>.asp-preview/preview.mp4
+```
+
+- The header `Accept` is **required**, and selects the format: `image/png` or `video/mp4`.
+  With `*/*`, the first preview file found is returned, whatever its format:
+  the source of an HTML `<video>` element should be a proxy in the back end that sets `Accept: video/mp4`.
+- The header `Range: bytes=<START>-<END>` is supported, for video players: the response has the status `206`.
+- The status `404` means that there is no preview: display an icon instead.
+- The maximum size of a preview is `max_request_file_create_size_kb` in `aspera.conf`, and never more than 16 MB.
+- In `GET /files/{id}` and `GET /files/{id}/files`, an item with a known preview has the field `preview`:
+  `{"content_type": "image/png"}`.
+  This information is maintained in the background: a recent preview may be available before the field is present.
+- With a bearer token, the access level `preview` or `read` is required on the file.
+
+> [!CAUTION]
+> Do not put the credentials of a node in a web page, such as in the URL of an image or of a video.
+> Read previews in the back end of the application, after a check of the access rights of the user.
 
 ### Error Handling
 
