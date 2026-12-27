@@ -13,12 +13,14 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
 	"time"
 
 	"google.golang.org/grpc"
@@ -30,10 +32,12 @@ import (
 )
 
 const (
-	// address of the gRPC API, set in the default configuration file of the SDK: etc/transferd.json
-	daemonAddress = "127.0.0.1:55002"
-	// max wait time for the connection to the daemon
-	connectTimeout = 10 * time.Second
+	// address where the daemon listens: only this computer can connect
+	daemonAddress = "127.0.0.1"
+	// max wait time for the start of the daemon
+	startupTimeout = 10 * time.Second
+	// time between two checks of the start of the daemon
+	pollInterval = 100 * time.Millisecond
 )
 
 // run runs the sample: errors are returned to main, so that deferred functions are executed before exit.
@@ -47,21 +51,40 @@ func run() error {
 		return err
 	}
 
-	// 1. Start the Transfer Daemon. Without option, transferd reads etc/transferd.json of the SDK.
-	//    In production, the daemon can also run as a service, started separately.
-	daemonOut := filepath.Join(os.TempDir(), "transferd_minimal.out")
+	// 1. Start the Transfer Daemon, with its configuration and output in a new folder.
+	//    With port 0, it chooses a free port: several daemons can run at the same time (transferd 1.1.7 or later).
+	//    In production, the daemon can also run as a service, started separately, with a fixed port.
+	daemonFolder, err := os.MkdirTemp("", "transferd.")
+	if err != nil {
+		return err
+	}
+	daemonConf := filepath.Join(daemonFolder, "transferd.conf")
+	daemonOut := filepath.Join(daemonFolder, "transferd.out")
+	conf, err := json.Marshal(map[string]any{"address": daemonAddress, "port": 0, "runtime_dir": daemonFolder})
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(daemonConf, conf, 0o600); err != nil {
+		return err
+	}
 	slog.Info("Starting daemon")
 	out, err := os.Create(daemonOut)
 	if err != nil {
 		return err
 	}
 	defer out.Close()
-	daemon := exec.Command(daemonPath)
+	daemon := exec.Command(daemonPath, "--config", daemonConf)
 	daemon.Stdout = out
 	daemon.Stderr = out
 	if err := daemon.Start(); err != nil {
 		return err
 	}
+	// closed when the daemon exits
+	daemonExited := make(chan struct{})
+	go func() {
+		_ = daemon.Wait()
+		close(daemonExited)
+	}()
 	defer func() {
 		// 5. Stop the daemon: transferd stops cleanly on SIGINT (Windows has no SIGINT for child processes: terminate)
 		slog.Info("Stopping daemon")
@@ -70,23 +93,41 @@ func run() error {
 		} else {
 			_ = daemon.Process.Signal(os.Interrupt)
 		}
-		_ = daemon.Wait()
+		<-daemonExited
 	}()
 
-	// 2. Connect to the gRPC API of the daemon
-	channel, err := grpc.NewClient(daemonAddress, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	// 2. Connect to the gRPC API of the daemon.
+	//    Once the daemon listens, it creates the file transferd.<port>.optport in runtime_dir.
+	deadline := time.Now().Add(startupTimeout)
+	var portFiles []string
+	for {
+		portFiles, err = filepath.Glob(filepath.Join(daemonFolder, "*.optport"))
+		if err != nil {
+			return err
+		}
+		if len(portFiles) > 0 {
+			break
+		}
+		exited := false
+		select {
+		case <-daemonExited:
+			exited = true
+		default:
+		}
+		if exited || time.Now().After(deadline) {
+			return fmt.Errorf("Failed to start daemon, see: %s", daemonOut)
+		}
+		time.Sleep(pollInterval)
+	}
+	daemonPort := strings.Split(filepath.Base(portFiles[0]), ".")[1]
+	slog.Info(fmt.Sprintf("Connecting to daemon: %s:%s", daemonAddress, daemonPort))
+	channel, err := grpc.NewClient(net.JoinHostPort(daemonAddress, daemonPort),
+		grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
 		return err
 	}
 	defer channel.Close()
 	client := transferd.NewTransferServiceClient(channel)
-	// a first call waits until the daemon listens
-	ctx, cancel := context.WithTimeout(context.Background(), connectTimeout)
-	defer cancel()
-	if _, err := client.GetInfo(ctx, &transferd.InstanceInfoRequest{}, grpc.WaitForReady(true)); err != nil {
-		return fmt.Errorf("Failed to connect to daemon: %s, see: %s", daemonAddress, daemonOut)
-	}
-	slog.Info(fmt.Sprintf("Connected to daemon: %s", daemonAddress))
 
 	// 3. Build the transfer spec: upload (send) with SSH credentials
 	server, err := config.Params("server", "url", "username", "password", "folder_upload")

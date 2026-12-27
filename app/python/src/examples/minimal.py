@@ -6,6 +6,7 @@ Read this sample first: the other samples use the helper class TransferClient, w
 The class Configuration only reads the parameters of the test environment: replace config.param(...) with your values.
 """
 
+import glob
 import json
 import logging as log
 import os
@@ -13,6 +14,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 from urllib.parse import urlparse
 
 import grpc
@@ -23,28 +25,40 @@ import transferd_pb2_grpc as transferd_grpc
 
 from utils.configuration import Configuration, mask_secrets
 
-# address of the gRPC API, set in the default configuration file of the SDK: etc/transferd.json
-DAEMON_ADDRESS = '127.0.0.1:55002'
-# max wait time for the connection to the daemon
-CONNECT_TIMEOUT_SEC = 10
+# address where the daemon listens: only this computer can connect
+DAEMON_ADDRESS = '127.0.0.1'
+# max wait time for the start of the daemon
+STARTUP_TIMEOUT_SEC = 10
+# time between two checks of the start of the daemon
+POLL_INTERVAL_SEC = 0.1
 
 config = Configuration()
 
-# 1. Start the Transfer Daemon. Without option, transferd reads etc/transferd.json of the SDK.
-#    In production, the daemon can also run as a service, started separately.
-daemon_out = os.path.join(tempfile.gettempdir(), 'transferd_minimal.out')
+# 1. Start the Transfer Daemon, with its configuration and output in a new folder.
+#    With port 0, it chooses a free port: several daemons can run at the same time (transferd 1.1.7 or later).
+#    In production, the daemon can also run as a service, started separately, with a fixed port.
+daemon_folder = tempfile.mkdtemp(prefix='transferd.')
+daemon_conf = os.path.join(daemon_folder, 'transferd.conf')
+daemon_out = os.path.join(daemon_folder, 'transferd.out')
+with open(daemon_conf, 'w', encoding='utf-8') as file:
+    json.dump({'address': DAEMON_ADDRESS, 'port': 0, 'runtime_dir': daemon_folder}, file)
 log.info('Starting daemon')
 with open(daemon_out, 'wb') as out:
-    daemon = subprocess.Popen([config.get_path('sdk_daemon')], stdout=out, stderr=subprocess.STDOUT)
+    daemon = subprocess.Popen(
+        [config.get_path('sdk_daemon'), '--config', daemon_conf], stdout=out, stderr=subprocess.STDOUT
+    )
 try:
-    # 2. Connect to the gRPC API of the daemon
-    with grpc.insecure_channel(DAEMON_ADDRESS) as channel:
-        try:
-            grpc.channel_ready_future(channel).result(timeout=CONNECT_TIMEOUT_SEC)
-        except grpc.FutureTimeoutError as e:
-            raise RuntimeError(f'Failed to connect to daemon: {DAEMON_ADDRESS}, see: {daemon_out}') from e
+    # 2. Connect to the gRPC API of the daemon.
+    #    Once the daemon listens, it creates the file transferd.<port>.optport in runtime_dir.
+    deadline = time.monotonic() + STARTUP_TIMEOUT_SEC
+    while not (port_files := glob.glob(os.path.join(daemon_folder, '*.optport'))):
+        if daemon.poll() is not None or time.monotonic() > deadline:
+            raise RuntimeError(f'Failed to start daemon, see: {daemon_out}')
+        time.sleep(POLL_INTERVAL_SEC)
+    daemon_port = os.path.basename(port_files[0]).split('.')[1]
+    log.info('Connecting to daemon: %s:%s', DAEMON_ADDRESS, daemon_port)
+    with grpc.insecure_channel(f'{DAEMON_ADDRESS}:{daemon_port}') as channel:
         client = transferd_grpc.TransferServiceStub(channel)
-        log.info('Connected to daemon: %s', DAEMON_ADDRESS)
 
         # 3. Build the transfer spec: upload (send) with SSH credentials
         server_url = urlparse(config.param('server', 'url'))

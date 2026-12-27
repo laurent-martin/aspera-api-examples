@@ -346,7 +346,7 @@ public final class TransferClient implements AutoCloseable {
         try {
             if (System.getProperty("os.name").startsWith("Windows")) {
                 process.destroy();
-            } else {
+            } else if (process.isAlive()) {
                 new ProcessBuilder("kill", "-INT", Long.toString(process.pid())).start();
             }
             if (process.waitFor(SHUTDOWN_TIMEOUT_SEC, TimeUnit.SECONDS)) {

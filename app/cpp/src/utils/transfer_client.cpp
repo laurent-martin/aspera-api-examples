@@ -79,7 +79,9 @@ void stop_process(process::process& daemon) {
 #ifdef _WIN32
     daemon.terminate(ec);
 #else
-    daemon.interrupt(ec);
+    if (daemon.running(ec)) {
+        daemon.interrupt(ec);
+    }
 #endif
     const auto deadline = Clock::now() + SHUTDOWN_TIMEOUT;
     while (daemon.running(ec)) {

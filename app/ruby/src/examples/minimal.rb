@@ -17,32 +17,41 @@ require 'transferd_services_pb'
 
 require_relative '../utils/configuration'
 
-# address of the gRPC API, set in the default configuration file of the SDK: etc/transferd.json
-DAEMON_ADDRESS = '127.0.0.1:55002'
-# max wait time for the connection to the daemon
-CONNECT_TIMEOUT_SEC = 10
+# address where the daemon listens: only this computer can connect
+DAEMON_ADDRESS = '127.0.0.1'
+# max wait time for the start of the daemon
+STARTUP_TIMEOUT_SEC = 10
+# time between two checks of the start of the daemon
+POLL_INTERVAL_SEC = 0.1
 
 config = Utils::Configuration.new
 
-# 1. Start the Transfer Daemon. Without option, transferd reads etc/transferd.json of the SDK.
-#    In production, the daemon can also run as a service, started separately.
-daemon_out = File.join(Dir.tmpdir, 'transferd_minimal.out')
+# 1. Start the Transfer Daemon, with its configuration and output in a new folder.
+#    With port 0, it chooses a free port: several daemons can run at the same time (transferd 1.1.7 or later).
+#    In production, the daemon can also run as a service, started separately, with a fixed port.
+daemon_folder = Dir.mktmpdir('transferd.')
+daemon_conf = File.join(daemon_folder, 'transferd.conf')
+daemon_out = File.join(daemon_folder, 'transferd.out')
+File.write(daemon_conf, JSON.generate({ 'address' => DAEMON_ADDRESS, 'port' => 0, 'runtime_dir' => daemon_folder }))
 Utils.log.info('Starting daemon')
-daemon = Process.spawn(config.get_path('sdk_daemon'), out: daemon_out, err: %i[child out])
+daemon = Process.spawn(config.get_path('sdk_daemon'), '--config', daemon_conf, out: daemon_out, err: %i[child out])
 begin
-  # 2. Connect to the gRPC API of the daemon
-  client = Transferd::Api::TransferService::Stub.new(DAEMON_ADDRESS, :this_channel_is_insecure)
-  deadline = Time.now + CONNECT_TIMEOUT_SEC
-  begin
-    client.get_info(Transferd::Api::InstanceInfoRequest.new, deadline: deadline)
-  rescue GRPC::Unavailable, GRPC::DeadlineExceeded
-    raise "Failed to connect to daemon: #{DAEMON_ADDRESS}, see: #{daemon_out}" if Time.now > deadline
+  # 2. Connect to the gRPC API of the daemon.
+  #    Once the daemon listens, it creates the file transferd.<port>.optport in runtime_dir.
+  deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + STARTUP_TIMEOUT_SEC
+  until (port_file = Dir.glob('*.optport', base: daemon_folder).first)
+    exited = Process.wait(daemon, Process::WNOHANG)
+    # the process is already waited for: there is nothing left to stop
+    daemon = nil if exited
+    if exited || Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
+      raise "Failed to start daemon, see: #{daemon_out}"
+    end
 
-    # the daemon does not listen yet
-    sleep(0.2)
-    retry
+    sleep(POLL_INTERVAL_SEC)
   end
-  Utils.log.info("Connected to daemon: #{DAEMON_ADDRESS}")
+  daemon_port = port_file.split('.')[1]
+  Utils.log.info("Connecting to daemon: #{DAEMON_ADDRESS}:#{daemon_port}")
+  client = Transferd::Api::TransferService::Stub.new("#{DAEMON_ADDRESS}:#{daemon_port}", :this_channel_is_insecure)
 
   # 3. Build the transfer spec: upload (send) with SSH credentials
   server_url = URI.parse(config.param('server', 'url'))
@@ -80,6 +89,8 @@ begin
 ensure
   # 5. Stop the daemon: transferd stops cleanly on SIGINT (Windows has no SIGINT for child processes: terminate)
   Utils.log.info('Stopping daemon')
-  Process.kill(Gem.win_platform? ? 'KILL' : 'INT', daemon)
-  Process.wait(daemon)
+  if daemon
+    Process.kill(Gem.win_platform? ? 'KILL' : 'INT', daemon)
+    Process.wait(daemon)
+  end
 end

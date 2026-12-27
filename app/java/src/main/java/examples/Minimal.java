@@ -12,6 +12,9 @@ import io.grpc.stub.BlockingClientCall;
 import java.io.File;
 import java.io.IOException;
 import java.net.URI;
+import java.nio.file.DirectoryStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.concurrent.TimeUnit;
 import java.util.logging.Logger;
 import org.json.JSONArray;
@@ -26,10 +29,12 @@ import utils.Configuration;
  */
 public final class Minimal {
     private static final Logger LOGGER = Logger.getLogger(Minimal.class.getName());
-    // address of the gRPC API, set in the default configuration file of the SDK: etc/transferd.json
-    private static final String DAEMON_ADDRESS = "127.0.0.1:55002";
-    // max wait time for the connection to the daemon
-    private static final int CONNECT_TIMEOUT_SEC = 10;
+    // address where the daemon listens: only this computer can connect
+    private static final String DAEMON_ADDRESS = "127.0.0.1";
+    // max wait time for the start of the daemon
+    private static final int STARTUP_TIMEOUT_SEC = 10;
+    // time between two checks of the start of the daemon
+    private static final int POLL_INTERVAL_MS = 100;
 
     private Minimal() {}
 
@@ -44,29 +49,50 @@ public final class Minimal {
     public static void main(String... args) throws IOException, InterruptedException, StatusException {
         Configuration config = new Configuration(args);
 
-        // 1. Start the Transfer Daemon. Without option, transferd reads etc/transferd.json of the SDK.
-        //    In production, the daemon can also run as a service, started separately.
-        File daemonOut = new File(System.getProperty("java.io.tmpdir"), "transferd_minimal.out");
+        // 1. Start the Transfer Daemon, with its configuration and output in a new folder.
+        //    With port 0, it chooses a free port: several daemons can run at the same time (transferd 1.1.7 or later).
+        //    In production, the daemon can also run as a service, started separately, with a fixed port.
+        Path daemonFolder = Files.createTempDirectory("transferd.");
+        Path daemonConf = daemonFolder.resolve("transferd.conf");
+        File daemonOut = daemonFolder.resolve("transferd.out").toFile();
+        Files.writeString(
+                daemonConf,
+                new JSONObject()
+                        .put("address", DAEMON_ADDRESS)
+                        .put("port", 0)
+                        .put("runtime_dir", daemonFolder.toString())
+                        .toString());
         LOGGER.info("Starting daemon");
-        Process daemon = new ProcessBuilder(config.getPath("sdk_daemon").toString())
+        Process daemon = new ProcessBuilder(
+                config.getPath("sdk_daemon").toString(), "--config", daemonConf.toString())
                 .redirectErrorStream(true)
                 .redirectOutput(daemonOut)
                 .start();
         ManagedChannel channel = null;
         try {
-            // 2. Connect to the gRPC API of the daemon
-            channel = Grpc.newChannelBuilder(DAEMON_ADDRESS, InsecureChannelCredentials.create())
+            // 2. Connect to the gRPC API of the daemon.
+            //    Once the daemon listens, it creates the file transferd.<port>.optport in runtime_dir.
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(STARTUP_TIMEOUT_SEC);
+            Path portFile = null;
+            while (portFile == null) {
+                try (DirectoryStream<Path> files = Files.newDirectoryStream(daemonFolder, "*.optport")) {
+                    for (Path file : files) {
+                        portFile = file;
+                    }
+                }
+                if (portFile == null) {
+                    if (!daemon.isAlive() || System.nanoTime() - deadline > 0) {
+                        throw new IOException("Failed to start daemon, see: " + daemonOut);
+                    }
+                    Thread.sleep(POLL_INTERVAL_MS);
+                }
+            }
+            String daemonPort = portFile.getFileName().toString().split("\\.")[1];
+            LOGGER.info("Connecting to daemon: " + DAEMON_ADDRESS + ":" + daemonPort);
+            channel = Grpc.newChannelBuilder(
+                    DAEMON_ADDRESS + ":" + daemonPort, InsecureChannelCredentials.create())
                     .build();
             TransferServiceGrpc.TransferServiceBlockingV2Stub client = TransferServiceGrpc.newBlockingV2Stub(channel);
-            try {
-                // a first call waits until the daemon listens
-                client.withWaitForReady()
-                        .withDeadlineAfter(CONNECT_TIMEOUT_SEC, TimeUnit.SECONDS)
-                        .getInfo(Transferd.InstanceInfoRequest.getDefaultInstance());
-            } catch (StatusException e) {
-                throw new IOException("Failed to connect to daemon: " + DAEMON_ADDRESS + ", see: " + daemonOut, e);
-            }
-            LOGGER.info("Connected to daemon: " + DAEMON_ADDRESS);
 
             // 3. Build the transfer spec: upload (send) with SSH credentials
             URI serverUrl = URI.create(config.param("server", "url"));
@@ -123,7 +149,7 @@ public final class Minimal {
             LOGGER.info("Stopping daemon");
             if (System.getProperty("os.name").startsWith("Windows")) {
                 daemon.destroy();
-            } else {
+            } else if (daemon.isAlive()) {
                 new ProcessBuilder("kill", "-INT", Long.toString(daemon.pid())).start();
             }
             daemon.waitFor();

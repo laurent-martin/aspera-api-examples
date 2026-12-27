@@ -486,13 +486,22 @@ The JSON Schema [transferd-config.schema.json](../openapi/transferd-config.schem
 and the SDK has a sample with more keys: `etc/transferd-sample.json`.
 To listen on an address other than loopback, consider enabling `tls` and `authentication` in the configuration.
 
-With `port` set to `0`, the daemon selects a free port.
-Once it listens, `transferd` 1.1.7 and later writes this port in the file `transferd.<port>.optport` of `runtime_dir`.
-A process that starts the daemon reads the port in this file.
-The daemon deletes this file when it stops on `SIGINT`, but not when it is killed.
-The helper `TransferClient` of the samples gives each daemon its own `runtime_dir`, and deletes it after the stop.
+When your application starts the daemon, let the daemon select a free port, instead of the fixed ports of the SDK.
+Then, several daemons can run at the same time, and your application cannot connect to the daemon of another one.
+Give it a configuration file with these keys (option `--config`), as the samples do:
 
-The sample `minimal` stops the daemon with the signal `SIGINT` (on Windows: terminate the process).
+```json
+{ "address": "127.0.0.1", "port": 0, "runtime_dir": "<NEW_FOLDER>" }
+```
+
+Once it listens, `transferd` 1.1.7 and later creates the file `transferd.<port>.optport` in `runtime_dir`.
+Wait for this file, and take the port from its name.
+Without the key `fasp_management`, the port of the `ascp` processes is also a free one.
+Use a new `runtime_dir` for each daemon: it deletes this file when it stops on `SIGINT`, but not when it is killed.
+
+A fixed port is for a daemon that runs as a service.
+
+To stop the daemon, send the signal `SIGINT` (on Windows: terminate the process), as the sample `minimal` does.
 
 #### gRPC API
 
@@ -721,8 +730,8 @@ It uses the `ascp` and the license of the SDK (or of another installation: key `
 
 The application makes these calls (the sample `minimal` does exactly these steps):
 
-1. Start `transferd`, or use one that runs as a service.
-2. Connect to the gRPC API of the daemon: `127.0.0.1:55002` with the configuration file of the SDK.
+1. Start `transferd` on a free port, or use one that runs as a service.
+2. Connect to the gRPC API of the daemon: `127.0.0.1`, and the port that the daemon selected.
 3. Build the [transfer spec](#transfer-specification): address of the server, SSH credentials, `direction`, `paths`.
 4. Call `StartTransferWithMonitor` with the transfer spec (JSON string) and the type `FILE_REGULAR`:
    the daemon starts the transfer, and sends an event on each change, until the end of the transfer.

@@ -18,10 +18,12 @@ namespace Examples;
 /// </summary>
 internal static class Minimal
 {
-    // address of the gRPC API, set in the default configuration file of the SDK: etc/transferd.json
-    private const string DaemonAddress = "127.0.0.1:55002";
-    // max wait time for the connection to the daemon
-    private static readonly TimeSpan ConnectTimeout = TimeSpan.FromSeconds(10);
+    // address where the daemon listens: only this computer can connect
+    private const string DaemonAddress = "127.0.0.1";
+    // max wait time for the start of the daemon
+    private static readonly TimeSpan StartupTimeout = TimeSpan.FromSeconds(10);
+    // time between two checks of the start of the daemon
+    private static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(0.1);
     private const int Sigint = 2;
 
     /// <summary>
@@ -41,13 +43,23 @@ internal static class Minimal
     {
         var config = new Configuration(files);
 
-        // 1. Start the Transfer Daemon. Without option, transferd reads etc/transferd.json of the SDK.
-        //    In production, the daemon can also run as a service, started separately.
-        var daemonOut = Path.Combine(Path.GetTempPath(), "transferd_minimal.out");
+        // 1. Start the Transfer Daemon, with its configuration and output in a new folder.
+        //    With port 0, it chooses a free port: several daemons can run at the same time (transferd 1.1.7 or later).
+        //    In production, the daemon can also run as a service, started separately, with a fixed port.
+        var daemonFolder = Directory.CreateTempSubdirectory("transferd.").FullName;
+        var daemonConf = Path.Combine(daemonFolder, "transferd.conf");
+        var daemonOut = Path.Combine(daemonFolder, "transferd.out");
+        var daemonConfig = new JsonObject
+        {
+            ["address"] = DaemonAddress,
+            ["port"] = 0,
+            ["runtime_dir"] = daemonFolder,
+        };
+        File.WriteAllText(daemonConf, daemonConfig.ToJsonString());
         using var output = TextWriter.Synchronized(new StreamWriter(daemonOut));
         using var daemon = new Process
         {
-            StartInfo = new ProcessStartInfo(config.GetPath("sdk_daemon"))
+            StartInfo = new ProcessStartInfo(config.GetPath("sdk_daemon"), ["--config", daemonConf])
             {
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
@@ -62,19 +74,22 @@ internal static class Minimal
         daemon.BeginErrorReadLine();
         try
         {
-            // 2. Connect to the gRPC API of the daemon
-            using var channel = GrpcChannel.ForAddress($"http://{DaemonAddress}");
-            try
+            // 2. Connect to the gRPC API of the daemon.
+            //    Once the daemon listens, it creates the file transferd.<port>.optport in runtime_dir.
+            var elapsed = Stopwatch.StartNew();
+            string[] portFiles;
+            while ((portFiles = Directory.GetFiles(daemonFolder, "*.optport")).Length == 0)
             {
-                using var timeout = new CancellationTokenSource(ConnectTimeout);
-                await channel.ConnectAsync(timeout.Token);
+                if (daemon.HasExited || elapsed.Elapsed > StartupTimeout)
+                {
+                    throw new InvalidOperationException($"Failed to start daemon, see: {daemonOut}");
+                }
+                await Task.Delay(PollInterval);
             }
-            catch (OperationCanceledException e)
-            {
-                throw new TimeoutException($"Failed to connect to daemon: {DaemonAddress}, see: {daemonOut}", e);
-            }
+            var daemonPort = Path.GetFileName(portFiles[0]).Split('.')[1];
+            Log.Info($"Connecting to daemon: {DaemonAddress}:{daemonPort}");
+            using var channel = GrpcChannel.ForAddress($"http://{DaemonAddress}:{daemonPort}");
             var client = new TransferService.TransferServiceClient(channel);
-            Log.Info($"Connected to daemon: {DaemonAddress}");
 
             // 3. Build the transfer spec: upload (send) with SSH credentials
             var serverUrl = new Uri(config.Param("server", "url"));
@@ -134,7 +149,7 @@ internal static class Minimal
             {
                 daemon.Kill();
             }
-            else
+            else if (!daemon.HasExited)
             {
                 _ = SendSignal(daemon.Id, Sigint);
             }

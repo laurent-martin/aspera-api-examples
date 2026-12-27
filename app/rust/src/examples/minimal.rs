@@ -3,44 +3,55 @@
 //! Read this sample first: the other samples use the helper class TransferClient, which does the same steps.
 //! The class Configuration only reads the parameters of the test environment: replace config.param(...) with your values.
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use samples::transferd::transfer_service_client::TransferServiceClient;
 use samples::transferd::{TransferConfig, TransferRequest, TransferStatus, TransferType};
 use samples::utils::configuration::{Configuration, mask_secrets};
 use serde_json::{Value, json};
 use std::env;
-use std::fs::File;
+use std::fs::{self, DirBuilder, File};
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::process::{Child, Command};
-use tokio::time::{sleep, timeout};
-use tonic::transport::Channel;
+use tokio::time::sleep;
 use url::Url;
+use uuid::Uuid;
 
-/// address of the gRPC API, set in the default configuration file of the SDK: etc/transferd.json
-const DAEMON_ADDRESS: &str = "127.0.0.1:55002";
-/// max wait time for the connection to the daemon
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-/// time between two attempts to connect to the daemon
-const POLL_INTERVAL: Duration = Duration::from_millis(200);
+/// address where the daemon listens: only this computer can connect
+const DAEMON_ADDRESS: &str = "127.0.0.1";
+/// max wait time for the start of the daemon
+const STARTUP_TIMEOUT: Duration = Duration::from_secs(10);
+/// time between two checks of the start of the daemon
+const POLL_INTERVAL: Duration = Duration::from_millis(100);
 
 #[tokio::main]
 async fn main() -> Result<()> {
     let config = Configuration::new()?;
 
-    // 1. Start the Transfer Daemon. Without option, transferd reads etc/transferd.json of the SDK.
-    //    In production, the daemon can also run as a service, started separately.
-    let daemon_out = env::temp_dir().join("transferd_minimal.out");
+    // 1. Start the Transfer Daemon, with its configuration and output in a new folder.
+    //    With port 0, it chooses a free port: several daemons can run at the same time (transferd 1.1.7 or later).
+    //    In production, the daemon can also run as a service, started separately, with a fixed port.
+    let daemon_folder = env::temp_dir().join(format!("transferd.{}", Uuid::new_v4()));
+    let mut builder = DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(&daemon_folder)?;
+    let daemon_conf = daemon_folder.join("transferd.conf");
+    let daemon_out = daemon_folder.join("transferd.out");
+    let daemon_config = json!({"address": DAEMON_ADDRESS, "port": 0, "runtime_dir": daemon_folder});
+    fs::write(&daemon_conf, daemon_config.to_string())?;
     let out = File::create(&daemon_out)?;
     log::info!("Starting daemon");
     let mut daemon = Command::new(config.get_path("sdk_daemon")?)
+        .arg("--config")
+        .arg(daemon_conf)
         .stdout(out.try_clone()?)
         .stderr(out)
         .kill_on_drop(true)
         .spawn()?;
 
     // steps 2 to 4: an error is returned after the stop of the daemon
-    let result = transfer(&config, &daemon_out).await;
+    let result = transfer(&config, &mut daemon, &daemon_folder, &daemon_out).await;
 
     // 5. Stop the daemon: transferd stops cleanly on SIGINT (Windows has no SIGINT for child processes: terminate)
     log::info!("Stopping daemon");
@@ -53,16 +64,31 @@ async fn main() -> Result<()> {
 ///
 /// # Arguments
 /// * `config` - configuration of the samples
+/// * `daemon` - daemon process
+/// * `daemon_folder` - `runtime_dir` of the daemon
 /// * `daemon_out` - output file of the daemon
-async fn transfer(config: &Configuration, daemon_out: &Path) -> Result<()> {
-    // 2. Connect to the gRPC API of the daemon
-    let Ok(mut client) = timeout(CONNECT_TIMEOUT, connect_when_ready()).await else {
-        bail!(
-            "Failed to connect to daemon: {DAEMON_ADDRESS}, see: {}",
-            daemon_out.display()
-        );
+async fn transfer(config: &Configuration, daemon: &mut Child, daemon_folder: &Path, daemon_out: &Path) -> Result<()> {
+    // 2. Connect to the gRPC API of the daemon.
+    //    Once the daemon listens, it creates the file transferd.<port>.optport in runtime_dir.
+    let deadline = Instant::now() + STARTUP_TIMEOUT;
+    let port_file = loop {
+        let port_file = fs::read_dir(daemon_folder)?
+            .filter_map(|entry| entry.ok().map(|entry| entry.file_name().display().to_string()))
+            .find(|name| name.ends_with(".optport"));
+        if let Some(port_file) = port_file {
+            break port_file;
+        }
+        if daemon.try_wait()?.is_some() || Instant::now() > deadline {
+            bail!("Failed to start daemon, see: {}", daemon_out.display());
+        }
+        sleep(POLL_INTERVAL).await;
     };
-    log::info!("Connected to daemon: {DAEMON_ADDRESS}");
+    let daemon_port = port_file
+        .split('.')
+        .nth(1)
+        .context("No port in the name of the port file")?;
+    log::info!("Connecting to daemon: {DAEMON_ADDRESS}:{daemon_port}");
+    let mut client = TransferServiceClient::connect(format!("http://{DAEMON_ADDRESS}:{daemon_port}")).await?;
 
     // 3. Build the transfer spec: upload (send) with SSH credentials
     let server_url = Url::parse(&config.param("server", "url", None)?)?;
@@ -112,19 +138,6 @@ async fn transfer(config: &Configuration, daemon_out: &Path) -> Result<()> {
     }
     // the stream ended before the end of the transfer
     bail!("Transfer monitoring ended before transfer completion")
-}
-
-/// Connect to the daemon: retry until it listens.
-///
-/// # Returns
-/// Client of the daemon API
-async fn connect_when_ready() -> TransferServiceClient<Channel> {
-    loop {
-        match TransferServiceClient::connect(format!("http://{DAEMON_ADDRESS}")).await {
-            Ok(client) => return client,
-            Err(_) => sleep(POLL_INTERVAL).await,
-        }
-    }
 }
 
 /// Send SIGINT to the daemon.

@@ -71,7 +71,7 @@ clobber:: clean
 # compare the executable path exactly (pkill -f would also match the shell running this command)
 clean_daemon:
 	ps -A -o pid= -o command= | awk -v exe='$(SDK_FILE_DAEMON)' '{p = $$2; gsub("/+", "/", p)} p == exe {system("kill " $$1)}'
-	rm -fr $(SYS_DIR_TMP)$(SDK_NAME_DAEMON).* $(SYS_DIR_TMP)$(SDK_NAME_DAEMON)_minimal.out
+	rm -fr $(SYS_DIR_TMP)$(SDK_NAME_DAEMON).*
 # config file info https://developer.ibm.com/apis/catalog/aspera--aspera-transfer-sdk/Configuration%20File
 # download the Transfer Daemon SDK if it is absent: an existing one is kept
 $(SDK_FILE_DAEMON):

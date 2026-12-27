@@ -327,7 +327,7 @@ public class TransferClient
         {
             process.Kill();
         }
-        else
+        else if (!process.HasExited)
         {
             _ = SendSignal(process.Id, Sigint);
         }

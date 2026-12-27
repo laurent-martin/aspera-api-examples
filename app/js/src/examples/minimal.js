@@ -7,45 +7,57 @@
  */
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { open } from 'node:fs/promises';
+import { mkdtemp, open, readdir, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { promisify } from 'node:util';
+import { setTimeout as sleep } from 'node:timers/promises';
 
 import grpc from '@grpc/grpc-js';
 import protoLoader from '@grpc/proto-loader';
 
 import { Configuration, logger, maskSecrets } from '../utils/configuration.js';
 
-// address of the gRPC API, set in the default configuration file of the SDK: etc/transferd.json
-const DAEMON_ADDRESS = '127.0.0.1:55002';
-// max wait time for the connection to the daemon
-const CONNECT_TIMEOUT_SEC = 10;
+// address where the daemon listens: only this computer can connect
+const DAEMON_ADDRESS = '127.0.0.1';
+// max wait time for the start of the daemon
+const STARTUP_TIMEOUT_SEC = 10;
+// time between two checks of the start of the daemon
+const POLL_INTERVAL_SEC = 0.1;
 // defaults: fields with the default value are present, e.g. status UNKNOWN_STATUS
 const PROTO_OPTIONS = { keepCase: true, enums: String, longs: Number, defaults: true };
 
 const config = new Configuration();
 
-// 1. Start the Transfer Daemon. Without option, transferd reads etc/transferd.json of the SDK.
-//    In production, the daemon can also run as a service, started separately.
-const daemonOut = path.join(os.tmpdir(), 'transferd_minimal.out');
+// 1. Start the Transfer Daemon, with its configuration and output in a new folder.
+//    With port 0, it chooses a free port: several daemons can run at the same time (transferd 1.1.7 or later).
+//    In production, the daemon can also run as a service, started separately, with a fixed port.
+const daemonFolder = await mkdtemp(path.join(os.tmpdir(), 'transferd.'));
+const daemonConf = path.join(daemonFolder, 'transferd.conf');
+const daemonOut = path.join(daemonFolder, 'transferd.out');
+await writeFile(daemonConf, JSON.stringify({ address: DAEMON_ADDRESS, port: 0, runtime_dir: daemonFolder }));
 logger.info('Starting daemon');
 const out = await open(daemonOut, 'w');
-const daemon = spawn(config.getPath('sdk_daemon'), { stdio: ['ignore', out.fd, out.fd] });
+const daemon = spawn(config.getPath('sdk_daemon'), ['--config', daemonConf], { stdio: ['ignore', out.fd, out.fd] });
 const daemonExited = once(daemon, 'exit');
 await out.close();
 let client = null;
 try {
-    // 2. Connect to the gRPC API of the daemon: the stub code is generated at runtime from transferd.proto
+    // 2. Connect to the gRPC API of the daemon.
+    //    Once the daemon listens, it creates the file transferd.<port>.optport in runtime_dir.
+    const deadline = performance.now() + STARTUP_TIMEOUT_SEC * 1000;
+    let portFile;
+    while (!(portFile = (await readdir(daemonFolder)).find((name) => name.endsWith('.optport')))) {
+        if (daemon.exitCode !== null || daemon.signalCode !== null || performance.now() > deadline) {
+            throw new Error(`Failed to start daemon, see: ${daemonOut}`);
+        }
+        await sleep(POLL_INTERVAL_SEC * 1000);
+    }
+    const daemonPort = portFile.split('.')[1];
+    logger.info(`Connecting to daemon: ${DAEMON_ADDRESS}:${daemonPort}`);
+    // the stub code is generated at runtime from transferd.proto
     const proto = await protoLoader.load(config.getPath('proto'), PROTO_OPTIONS);
     const transferd = grpc.loadPackageDefinition(proto).transferd.api;
-    client = new transferd.TransferService(DAEMON_ADDRESS, grpc.credentials.createInsecure());
-    try {
-        await promisify(client.waitForReady).call(client, Date.now() + CONNECT_TIMEOUT_SEC * 1000);
-    } catch (error) {
-        throw new Error(`Failed to connect to daemon: ${DAEMON_ADDRESS}, see: ${daemonOut}`, { cause: error });
-    }
-    logger.info(`Connected to daemon: ${DAEMON_ADDRESS}`);
+    client = new transferd.TransferService(`${DAEMON_ADDRESS}:${daemonPort}`, grpc.credentials.createInsecure());
 
     // 3. Build the transfer spec: upload (send) with SSH credentials
     const serverUrl = new URL(config.param('server', 'url'));

@@ -15,9 +15,11 @@
 #include <cstdio>
 #include <exception>
 #include <filesystem>
+#include <fstream>
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 // stub code generated from transferd.proto
@@ -28,22 +30,43 @@ namespace json = boost::json;
 namespace process = boost::process;
 namespace trapi = transferd::api;
 
-// address of the gRPC API, set in the default configuration file of the SDK: etc/transferd.json
-const std::string DAEMON_ADDRESS = "127.0.0.1:55002";
-// max wait time for the connection to the daemon
-constexpr std::chrono::seconds CONNECT_TIMEOUT{10};
+// address where the daemon listens: only this computer can connect
+const std::string DAEMON_ADDRESS = "127.0.0.1";
+// max wait time for the start of the daemon
+constexpr std::chrono::seconds STARTUP_TIMEOUT{10};
+// time between two checks of the start of the daemon
+constexpr std::chrono::milliseconds POLL_INTERVAL{100};
 
 /// @brief Connect to the daemon, start the transfer, and follow it until its end.
 /// @param config configuration of the samples
+/// @param daemon daemon process
+/// @param daemon_folder `runtime_dir` of the daemon
 /// @param daemon_out output file of the daemon
-void transfer(const utils::Configuration& config, const std::string& daemon_out) {
-    // 2. Connect to the gRPC API of the daemon
-    const auto channel = grpc::CreateChannel(DAEMON_ADDRESS, grpc::InsecureChannelCredentials());
-    if (!channel->WaitForConnected(std::chrono::system_clock::now() + CONNECT_TIMEOUT)) {
-        throw std::runtime_error("Failed to connect to daemon: " + DAEMON_ADDRESS + ", see: " + daemon_out);
+void transfer(const utils::Configuration& config, process::process& daemon, const std::filesystem::path& daemon_folder,
+              const std::string& daemon_out) {
+    // 2. Connect to the gRPC API of the daemon.
+    //    Once the daemon listens, it creates the file transferd.<port>.optport in runtime_dir.
+    const auto deadline = std::chrono::steady_clock::now() + STARTUP_TIMEOUT;
+    std::filesystem::path port_file;
+    while (port_file.empty()) {
+        for (const auto& entry : std::filesystem::directory_iterator(daemon_folder)) {
+            if (entry.path().extension() == ".optport") {
+                port_file = entry.path();
+            }
+        }
+        if (port_file.empty()) {
+            boost::system::error_code ec;
+            if (!daemon.running(ec) || std::chrono::steady_clock::now() > deadline) {
+                throw std::runtime_error("Failed to start daemon, see: " + daemon_out);
+            }
+            std::this_thread::sleep_for(POLL_INTERVAL);
+        }
     }
+    // the extension of `transferd.<port>` is `.<port>`
+    const std::string daemon_port = port_file.stem().extension().string().substr(1);
+    LOGGER(info) << "Connecting to daemon: " << DAEMON_ADDRESS << ":" << daemon_port;
+    const auto channel = grpc::CreateChannel(DAEMON_ADDRESS + ":" + daemon_port, grpc::InsecureChannelCredentials());
     const auto client = trapi::TransferService::NewStub(channel);
-    LOGGER(info) << "Connected to daemon: " << DAEMON_ADDRESS;
 
     // 3. Build the transfer spec: upload (send) with SSH credentials
     const boost::urls::url server_url(config.param("server", "url"));
@@ -92,20 +115,33 @@ void transfer(const utils::Configuration& config, const std::string& daemon_out)
 /// @brief Start the daemon, transfer the files, and stop the daemon.
 /// @param config configuration of the samples
 void sample(const utils::Configuration& config) {
-    // 1. Start the Transfer Daemon. Without option, transferd reads etc/transferd.json of the SDK.
-    //    In production, the daemon can also run as a service, started separately.
-    const std::string daemon_out = (std::filesystem::temp_directory_path() / "transferd_minimal.out").string();
+    // 1. Start the Transfer Daemon, with its configuration and output in a new folder.
+    //    With port 0, it chooses a free port: several daemons can run at the same time (transferd 1.1.7 or later).
+    //    In production, the daemon can also run as a service, started separately, with a fixed port.
+    const auto daemon_folder = std::filesystem::temp_directory_path() / ("transferd." + utils::random_uuid());
+    std::filesystem::create_directory(daemon_folder);
+    std::filesystem::permissions(daemon_folder, std::filesystem::perms::owner_all);
+    const std::string daemon_conf = (daemon_folder / "transferd.conf").string();
+    const std::string daemon_out = (daemon_folder / "transferd.out").string();
+    std::ofstream conf_file(daemon_conf);
+    conf_file << json::serialize(
+        json::object{{"address", DAEMON_ADDRESS}, {"port", 0}, {"runtime_dir", daemon_folder.string()}});
+    conf_file.close();
+    if (!conf_file) {
+        throw std::runtime_error("Failed to write file: " + daemon_conf);
+    }
     LOGGER(info) << "Starting daemon";
     const std::unique_ptr<std::FILE, int (*)(std::FILE*)> out(std::fopen(daemon_out.c_str(), "w"), std::fclose);
     if (!out) {
         throw std::runtime_error("Failed to open file: " + daemon_out);
     }
     boost::asio::io_context io_context;
-    process::process daemon(io_context, config.get_path("sdk_daemon").string(), std::vector<std::string>{},
+    process::process daemon(io_context, config.get_path("sdk_daemon").string(),
+                            std::vector<std::string>{"--config", daemon_conf},
                             process::process_stdio{{}, out.get(), out.get()});
     std::exception_ptr error;
     try {
-        transfer(config, daemon_out);
+        transfer(config, daemon, daemon_folder, daemon_out);
     } catch (...) {
         error = std::current_exception();
     }
@@ -115,7 +151,10 @@ void sample(const utils::Configuration& config) {
 #ifdef _WIN32
     daemon.terminate(ec);
 #else
-    daemon.interrupt(ec);
+    // no signal to a daemon which already exited
+    if (daemon.running(ec)) {
+        daemon.interrupt(ec);
+    }
 #endif
     daemon.wait(ec);
     if (error) {
