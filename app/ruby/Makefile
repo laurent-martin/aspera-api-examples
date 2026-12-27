@@ -16,7 +16,7 @@ GEMS_FLAG=.gems_installed
 # Run all samples
 all:: $(TEST_FLAGS)
 # Run one sample
-$(DIR_TESTED_FLAG)%: $(EXAMPLES)%.rb $(wildcard $(SRC)utils/*.rb) $(RB_GRPC_SRCS) $(GBL_FILE_SAMPLE) $(FILES_RUNTIME)
+$(DIR_TESTED_FLAG)%: $(EXAMPLES)%.rb $(wildcard $(SRC)utils/*.rb) $(RB_GRPC_SRCS) $(FILES_RUNTIME)
 	$(SAMPLE_BEGIN)
 	bundle exec ruby $< $(GBL_FILE_SAMPLE)
 	$(SAMPLE_END)

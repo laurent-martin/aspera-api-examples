@@ -11,7 +11,7 @@ export SDK_FILE_PROTO
 # Run all samples
 all:: $(TEST_FLAGS)
 # Run one sample
-$(DIR_TESTED_FLAG)%: $(EXAMPLES)%.rs $(SRC)lib.rs $(wildcard $(SRC)utils/*.rs) $(RUST_PROJECT) $(GBL_FILE_SAMPLE) $(FILES_RUNTIME)
+$(DIR_TESTED_FLAG)%: $(EXAMPLES)%.rs $(SRC)lib.rs $(wildcard $(SRC)utils/*.rs) $(RUST_PROJECT) $(FILES_RUNTIME)
 	$(SAMPLE_BEGIN)
 	cargo run --quiet --locked --bin $(notdir $@) $(GBL_FILE_SAMPLE)
 	$(SAMPLE_END)

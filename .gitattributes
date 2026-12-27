@@ -1,0 +1,2 @@
+# same line endings on all systems: on Windows, git would convert them, and bash does not execute a script with CRLF
+* text=auto eol=lf

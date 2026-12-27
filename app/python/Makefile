@@ -21,7 +21,7 @@ PY_RUN=source $(PYENV_ACTIVATE) && PYTHONPATH=$(PY_GRPC_GEN_DIR):$(SRC)
 # Run all samples
 all:: $(TEST_FLAGS)
 # Run one sample
-$(DIR_TESTED_FLAG)%: $(EXAMPLES)%.py $(wildcard $(SRC)utils/*.py) $(PY_GRPC_SRCS) $(GBL_FILE_SAMPLE) $(FILES_RUNTIME)
+$(DIR_TESTED_FLAG)%: $(EXAMPLES)%.py $(wildcard $(SRC)utils/*.py) $(PY_GRPC_SRCS) $(FILES_RUNTIME)
 	$(SAMPLE_BEGIN)
 	$(PY_RUN) python $< $(GBL_FILE_SAMPLE)
 	$(SAMPLE_END)

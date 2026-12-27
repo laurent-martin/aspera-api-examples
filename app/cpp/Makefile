@@ -27,7 +27,7 @@ CLANG_FORMAT_FLAG=$(CLANG_FORMAT_VENV).clang-format-$(CLANG_FORMAT_VERSION)
 # Run all samples
 all:: $(TEST_FLAGS)
 # Build and run one sample
-$(DIR_TESTED_FLAG)%: $(EXAMPLES)%.cpp $(CPP_UTILS) $(CPP_BUILD_DIR)Makefile $(GBL_FILE_SAMPLE) $(FILES_RUNTIME)
+$(DIR_TESTED_FLAG)%: $(EXAMPLES)%.cpp $(CPP_UTILS) $(CPP_BUILD_DIR)Makefile $(FILES_RUNTIME)
 	$(SAMPLE_BEGIN)
 	cmake --build $(CPP_BUILD_DIR) --target $(notdir $@)
 	$(CPP_BUILD_DIR)$(notdir $@) $(GBL_FILE_SAMPLE)

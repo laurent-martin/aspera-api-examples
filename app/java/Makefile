@@ -15,7 +15,7 @@ GRADLE=gradle -Pproto_dir=$(dir $(SDK_FILE_PROTO))
 # Run all samples
 all:: $(TEST_FLAGS)
 # Run one sample
-$(DIR_TESTED_FLAG)%: $(EXAMPLES)%.java $(SAMPLE_JAR) $(GBL_FILE_SAMPLE) $(FILES_RUNTIME)
+$(DIR_TESTED_FLAG)%: $(EXAMPLES)%.java $(SAMPLE_JAR) $(FILES_RUNTIME)
 	$(SAMPLE_BEGIN)
 	java -cp $(SAMPLE_JAR) examples.$(notdir $@) $(GBL_FILE_SAMPLE)
 	$(SAMPLE_END)

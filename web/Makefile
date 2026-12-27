@@ -15,7 +15,7 @@ run: $(INSTALL_FLAG)
 server: $(DIST)server/server.js $(DIST)client/client.js
 	node --trace-warnings $(DIST)server/server.js $(DIR_TOP) $(PUBLIC)
 # run server for a few seconds and then kill it
-$(DIR_TESTED_FLAG)%: $(INSTALL_FLAG) $(GBL_FILE_SAMPLE)
+$(DIR_TESTED_FLAG)%: $(INSTALL_FLAG)
 	@echo "== Test: $(notdir $@) ==========================="
 	make run&
 	sleep 5

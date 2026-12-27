@@ -22,6 +22,8 @@ def generate_config_template
   raise 'missing argument: local config file' if local_config.nil?
 
   o = YAML.load_file(local_config)
+  # same values for all: `platform` is optional, and `info` is easier to read for a first use
+  o['misc'] = { 'level' => 'info', 'show_secrets' => false }
   o.each do |k, h|
     next if k.eql?('trsdk')
 

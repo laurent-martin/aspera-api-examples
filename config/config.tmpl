@@ -1,7 +1,6 @@
 ---
 misc:
-  platform: osx-arm64
-  level: debug
+  level: info
   show_secrets: false
 trsdk:
   url: grpc://127.0.0.1:0
@@ -51,7 +50,8 @@ shares:
   verify: true
   username: "<USERNAME>"
   password: "<PASSWORD>"
-  folder_upload: ascli_share
+  folder_upload: "<SHARE>"
+  file_download: "<SHARE>/<FILE>"
 aoc:
   org: "<ORG>"
   user_email: john@example.com

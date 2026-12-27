@@ -11,7 +11,7 @@ JS_FILES=$(SRC) test eslint.config.js
 # Run all samples
 all:: $(TEST_FLAGS)
 # Run one sample
-$(DIR_TESTED_FLAG)%: $(EXAMPLES)%.js $(wildcard $(SRC)utils/*.js) $(NODE_MODULES) $(GBL_FILE_SAMPLE) $(FILES_RUNTIME)
+$(DIR_TESTED_FLAG)%: $(EXAMPLES)%.js $(wildcard $(SRC)utils/*.js) $(NODE_MODULES) $(FILES_RUNTIME)
 	$(SAMPLE_BEGIN)
 	node $< $(GBL_FILE_SAMPLE)
 	$(SAMPLE_END)

@@ -12,7 +12,7 @@ PROPERTIES=-p:Proto_File=$(SDK_FILE_PROTO)
 # Run all samples
 all:: $(TEST_FLAGS)
 # Run one sample
-$(DIR_TESTED_FLAG)%: $(SOURCES) $(GBL_FILE_SAMPLE) $(FILES_RUNTIME)
+$(DIR_TESTED_FLAG)%: $(SOURCES) $(FILES_RUNTIME)
 	$(SAMPLE_BEGIN)
 	dotnet run --project $(PROJECT) $(PROPERTIES) $(notdir $@) $(GBL_FILE_SAMPLE)
 	$(SAMPLE_END)

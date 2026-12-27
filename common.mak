@@ -11,11 +11,9 @@ SYS_DIR_TMP=$(patsubst %/,%,$(or $(TMPDIR),/tmp))/
 GBL_DIR_TMP=$(DIR_TOP)$(shell sed -n -e 's/^temp: //p' $(GBL_FILE_PATHS))/
 # user's config file path
 GBL_FILE_CONFIG=$(DIR_TOP)$(shell sed -n -e 's/^main_config: //p' $(GBL_FILE_PATHS))
-# location of extracted Transfer Daemon SDK
-SDK_DIR_RUNTIME=$(DIR_TOP)$(shell sed -n -e 's/^sdk_dir: //p' $(GBL_FILE_PATHS))/
 # folder with architecture independent files from the Transfer Daemon SDK
 SDK_DIR_EXAMPLES=$(DIR_TOP)$(shell sed -n -e 's/^sdk_samples: //p' < $(GBL_FILE_PATHS))/
-# name of the current platform (os-cpu)
+# platform of the SDK (os-cpu), optional: by default, tools/get_sdk.sh detects the one of this computer
 PLATFORM=$(shell sed -n -e 's/^ *platform: //p' $(GBL_FILE_CONFIG) 2> /dev/null)
 # SDK executables
 SDK_NAME_DAEMON=$(shell sed -n -e 's/^sdk_daemon: .*\///p' < $(GBL_FILE_PATHS))
@@ -27,16 +25,19 @@ SDK_FILES_REQUIRED=$(SDK_FILE_DAEMON) $(SDK_FILE_PROTO)
 FILES_RUNTIME=$(GBL_FILE_CONFIG) $(SDK_FILES_REQUIRED)
 # template configuration file
 GBL_FILE_CONF_TMPL=$(DIR_TOP)config/config.tmpl
-# sample file to transfer
-GBL_FILE_SAMPLE=$(GBL_DIR_TMP)This_is_a_test.txt
+# file to transfer, for the recipe that runs a sample: <sample name>_<date>.txt
+# the name is new each time: some servers refuse to replace a file (e.g. the demo server)
+GBL_RUN_DATE:=$(shell date +%Y%m%d_%H%M%S)
+GBL_FILE_SAMPLE=$(GBL_DIR_TMP)$(notdir $@)_$(GBL_RUN_DATE).txt
 # folder for test flags
 DIR_TESTED_FLAG=./.tested/
 TEST_FLAGS=$(foreach var,$(TEST_CASES),$(DIR_TESTED_FLAG)$(var))
 # folder of the data of the unit tests, used as main folder by the tests
 DIR_TEST_DATA=$(DIR_TOP)app/test/
-# first and last commands of the recipe that runs a sample: display its name, set the flag
+# first and last commands of the recipe that runs a sample: display its name, generate the file to transfer, set the flag
 define SAMPLE_BEGIN
 @echo "== Test: $(notdir $@) ==========================="
+@date > $(GBL_FILE_SAMPLE)
 endef
 define SAMPLE_END
 @mkdir -p $(DIR_TESTED_FLAG)
@@ -72,23 +73,20 @@ clobber:: clean
 clean_daemon:
 	ps -A -o pid= -o command= | awk -v exe='$(SDK_FILE_DAEMON)' '{p = $$2; gsub("/+", "/", p)} p == exe {system("kill " $$1)}'
 	rm -fr $(SYS_DIR_TMP)$(SDK_NAME_DAEMON).* $(SYS_DIR_TMP)$(SDK_NAME_DAEMON)_minimal.out
-$(GBL_DIR_TMP).exists:
-	mkdir -p $(GBL_DIR_TMP)
-	touch $@
-$(GBL_FILE_SAMPLE): $(GBL_DIR_TMP).exists
-	@echo "Generating test file: $(GBL_FILE_SAMPLE)"
-	date > $(GBL_FILE_SAMPLE)
-	# dd if=/dev/zero of=$(GBL_FILE_SAMPLE) bs=1k count=3
 # config file info https://developer.ibm.com/apis/catalog/aspera--aspera-transfer-sdk/Configuration%20File
-# download and extract Transfer Daemon SDK
-$(SDK_FILES_REQUIRED): $(GBL_DIR_TMP).exists
-	echo $(SDK_FILES_REQUIRED)
-	rm -fr $(SDK_DIR_RUNTIME)
-	mkdir -p $(SDK_DIR_RUNTIME)
-	$(DIR_TOP)tools/get_sdk.sh $(PLATFORM) $(GBL_DIR_TMP) $(SDK_DIR_RUNTIME) $(SDK_FILE_DAEMON)
-	touch -c $(SDK_FILES_REQUIRED)
+# download the Transfer Daemon SDK if it is absent: an existing one is kept
+$(SDK_FILE_DAEMON):
+	$(DIR_TOP)tools/get_sdk.sh $(PLATFORM)
+	@touch -c $(SDK_FILES_REQUIRED)
+# the proto file comes with the daemon
+$(SDK_FILE_PROTO): | $(SDK_FILE_DAEMON)
+	@test -e $@ || { echo 'File not found: $@'; exit 1; }
+# create the configuration file, and stop: it has no server address yet
+# an existing file is never replaced, even with `make -B`
 $(GBL_FILE_CONFIG):
-	mkdir -p $$(dirname $@)
-	cp $(GBL_FILE_CONF_TMPL) $@
-	@echo 'Created file $@ using template $(GBL_FILE_CONF_TMPL), refer to README.md'
-	@echo "\033[5m>>>> Edit and customize $@ <<<<\033[0m"
+	@if ! test -e $@; then \
+	mkdir -p $$(dirname $@); \
+	cp $(GBL_FILE_CONF_TMPL) $@; \
+	echo '>>>> Edit the new file $@, then run the sample again: see section Quick start of README.md <<<<'; \
+	exit 1; \
+	fi
