@@ -1,0 +1,110 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+# Aspera on Cloud (AoC): upload files to the home folder of a workspace (application Files).
+
+require 'base64'
+
+require_relative '../utils/configuration'
+require_relative '../utils/rest'
+require_relative '../utils/transfer_client'
+
+# API of AoC: https://developer.ibm.com/apis/catalog?search=%22aspera%20on%20cloud%20api%22
+AOC_API_URL = 'https://api.ibmaspera.com/api/v1'
+AOC_TOKEN_AUDIENCE = 'https://api.asperafiles.com/api/v1/oauth2/token'
+
+# Find a resource of AoC by its name.
+#
+# @param aoc_api [Utils::Rest] REST client of AoC
+# @param endpoint [String] type of resource: `workspaces`, `dropboxes`...
+# @param name [String] name of the resource
+# @param query [Hash] additional query parameters, or none
+# @return [Hash] information about the resource
+def lookup_by_name(aoc_api, endpoint, name, query = {})
+  resources = aoc_api.read(endpoint, query.merge('q' => name))
+  raise "Found #{resources.length} #{endpoint} for #{name}" if resources.length != 1
+
+  resources.first
+end
+
+# Generate the transfer cookie of AoC, that identifies the application and the user.
+#
+# @param app [String] AoC application, e.g. `files`
+# @param user_name [String] name of the user
+# @param user_id [String] identifier of the user: email
+# @return [String] cookie
+def generate_cookie(app, user_name, user_id)
+  encoded = [app, user_name, user_id].map { |value| Base64.strict_encode64(value) }
+  ['aspera.aoc', *encoded].join(':')
+end
+
+config = Utils::Configuration.new
+transfer_client = Utils::TransferClient.new(config)
+
+begin
+  aoc_api = Utils::Rest.new(AOC_API_URL)
+  aoc_api.set_auth_bearer(
+    token_url: "#{AOC_API_URL}/oauth2/#{config.param('aoc', 'org')}/token",
+    key_pem_path: config.param('aoc', 'private_key'),
+    client_id: config.param('aoc', 'client_id'),
+    client_secret: config.param('aoc', 'client_secret'),
+    iss: config.param('aoc', 'client_id'),
+    aud: AOC_TOKEN_AUDIENCE,
+    sub: config.param('aoc', 'user_email'),
+    org: config.param('aoc', 'org')
+  )
+  aoc_api.set_default_scope('user:all')
+
+  Utils.log.info('Getting user information')
+  user_info = aoc_api.read('self')
+
+  Utils.log.info('Getting workspace')
+  workspace_info = lookup_by_name(aoc_api, 'workspaces', config.param('aoc', 'workspace'))
+
+  # the node is the HSTS of the home folder of the workspace
+  Utils.log.info('Getting node information')
+  node_info = aoc_api.read("nodes/#{workspace_info['home_node_id']}")
+  folder_id = workspace_info['home_file_id']
+
+  # AoC does not provide the transfer spec: the client builds it, with a bearer token for the node
+  # tags of the transfer spec:
+  # - `node`: mandatory, HSTS authorizes the bearer token for this access key and folder
+  # - `app`, `files`: mandatory, AoC links the transfer to the folder
+  # - `usage_id`, `xfer_retry`: optional
+  Utils.log.info('Getting transfer spec')
+  t_spec = {
+    'direction' => 'send',
+    'remote_host' => node_info['host'],
+    'remote_user' => 'xfer',
+    'ssh_port' => 33_001,
+    'fasp_port' => 33_001,
+    'token' => aoc_api.bearer_authorization("node.#{node_info['access_key']}:user:all"),
+    'cookie' => generate_cookie('files', user_info['name'], user_info['email']),
+    'create_dir' => true,
+    'target_rate_kbps' => 100_000,
+    'tags' => {
+      'aspera' => {
+        'app' => 'files',
+        'files' => {
+          'node_id' => node_info['id'],
+          'parentCwd' => "#{node_info['id']}:#{folder_id}",
+          'files_transfer_action' => 'upload_file',
+          'workspace_name' => workspace_info['name'],
+          'workspace_id' => workspace_info['id']
+        },
+        'node' => {
+          'access_key' => node_info['access_key'],
+          'file_id' => folder_id
+        },
+        'usage_id' => "aspera.files.workspace.#{workspace_info['id']}",
+        'xfer_retry' => 3600
+      }
+    }
+  }
+  config.add_sources(t_spec, 'paths')
+
+  Utils.log.info('Uploading files')
+  transfer_client.start_transfer_and_wait(t_spec)
+ensure
+  transfer_client.shutdown
+end
