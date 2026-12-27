@@ -2,6 +2,7 @@
 # The simple way to create this file is with `ascli`: see section Configuration file of README.md
 # This example is for the case where `ascli` is not available: keep only the sections that you need.
 # The names of the parameters are the ones of `ascli`, except the ones marked "samples only".
+# `_comment` is a comment of a preset: `ascli` keeps it when it saves this file, but not the lines that start with `#`.
 ---
 config:
   version: 4.30.0
@@ -13,44 +14,44 @@ my_server:
   username: "<USERNAME>"
   password: "<PASSWORD>"
 node:
+  _comment: "insecure: only for a development server with a self-signed certificate"
   url: https://<NODE_HOST>:9092
   username: "<USERNAME>"
   password: "<PASSWORD>"
-  # only for a development server with a self-signed certificate
   insecure: true
 faspex5:
+  _comment: "samples only: shared_folder_name, shared_folder_file, shared_inbox (faspex5_remote)"
   url: https://<FASPEX5_HOST>/aspera/faspex
   username: john@example.com
   client_id: "<CLIENT_ID>"
   client_secret: "<CLIENT_SECRET>"
   private_key: "@file:<PRIVATE_KEY_FILE>"
-  # samples only: faspex5_remote
   shared_folder_name: "<SHARED_FOLDER>"
   shared_folder_file: "<FILE>"
   shared_inbox: "<SHARED_INBOX>"
 shares:
+  _comment: "samples only: folder_upload, file_download"
   url: https://<SHARES_HOST>
   username: "<USERNAME>"
   password: "<PASSWORD>"
-  # samples only
   folder_upload: "<SHARE>"
   file_download: "<SHARE>/<FILE>"
 aoc:
+  _comment: "samples only: shared_inbox"
   url: https://<ORG>.ibmaspera.com
   username: john@example.com
   client_id: "<CLIENT_ID>"
   client_secret: "<CLIENT_SECRET>"
   private_key: "@file:<PRIVATE_KEY_FILE>"
   workspace: "<WORKSPACE>"
-  # samples only
   shared_inbox: "<SHARED_INBOX>"
 cos:
   endpoint: https://s3.us-south.cloud-object-storage.appdomain.cloud
   bucket: "<BUCKET>"
   apikey: "<API_KEY>"
   crn: "<CRN>"
-# samples only: server_cmd (Go, JS, Rust)
 local:
+  _comment: "samples only: server_cmd (Go, JS, Rust)"
   file: "<FILE>"
   folder: "<FOLDER>"
 httpgw:

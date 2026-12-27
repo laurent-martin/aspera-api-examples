@@ -19,6 +19,7 @@ default:
   product: my_preset
   no_preset:
 my_preset:
+  _comment: comment of a preset, as in the file of `ascli`
   string: value of preset
   insecure: true
 no_preset:

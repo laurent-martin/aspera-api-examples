@@ -319,6 +319,10 @@ If there is already one, add `override=yes` to the command to replace it,
 for example to use your server instead of the demo server.
 Without a default preset, the samples use the section with the name of the product, for example `node`.
 
+To keep a note in a preset, use the parameter `_comment`: `ascli config preset set my_node _comment "my test server"`.
+`ascli` and the samples ignore it.
+Do not use YAML comments (`# ...`): they are lost when `ascli` saves the file.
+
 If you cannot install `ascli`, write the file yourself, from the example [`config/config.tmpl`](config/config.tmpl).
 
 > [!NOTE]
