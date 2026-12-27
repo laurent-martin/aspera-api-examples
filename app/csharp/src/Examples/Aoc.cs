@@ -120,6 +120,7 @@ internal static class Aoc
             // - `node`: mandatory, HSTS authorizes the bearer token for this access key and folder
             // - `app`, `files`: mandatory, AoC links the transfer to the package
             // - `usage_id`, `xfer_retry`: optional
+            // for a download: `receive`, and tags `package_operation`: `download`, `files_transfer_action`: `download_package`
             Log.Info("Getting transfer spec");
             var tSpec = new JsonObject
             {

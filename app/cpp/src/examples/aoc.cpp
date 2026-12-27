@@ -100,6 +100,7 @@ void sample(const utils::Configuration& config) {
     // - `node`: mandatory, HSTS authorizes the bearer token for this access key and folder
     // - `app`, `files`: mandatory, AoC links the transfer to the package
     // - `usage_id`, `xfer_retry`: optional
+    // for a download: `receive`, and tags `package_operation`: `download`, `files_transfer_action`: `download_package`
     LOGGER(info) << "Getting transfer spec";
     const std::string node_scope = "node." + utils::to_text(node_info.at("access_key")) + ":user:all";
     json::object t_spec = {

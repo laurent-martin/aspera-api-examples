@@ -132,6 +132,7 @@ func run() error {
 	// - `node`: mandatory, HSTS authorizes the bearer token for this access key and folder
 	// - `app`, `files`: mandatory, AoC links the transfer to the folder
 	// - `usage_id`, `xfer_retry`: optional
+	// for a download: `receive`, and tag `files_transfer_action`: `download_file`
 	slog.Info("Getting transfer spec")
 	token, err := aocAPI.BearerAuthorization(fmt.Sprintf("node.%s:user:all", nodeInfo.AccessKey))
 	if err != nil {

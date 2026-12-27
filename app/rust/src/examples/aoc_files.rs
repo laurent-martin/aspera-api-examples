@@ -109,6 +109,7 @@ async fn run(config: &Configuration, transfer_client: &mut TransferClient<'_>) -
     // - `node`: mandatory, HSTS authorizes the bearer token for this access key and folder
     // - `app`, `files`: mandatory, AoC links the transfer to the folder
     // - `usage_id`, `xfer_retry`: optional
+    // for a download: `receive`, and tag `files_transfer_action`: `download_file`
     log::info!("Getting transfer spec");
     let mut t_spec = json!({
         "direction": "send",
