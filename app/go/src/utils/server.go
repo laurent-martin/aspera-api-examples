@@ -1,6 +1,6 @@
-// Remote access to `ascmd` on Aspera HSTS
-// decode the TLV binary protocol
-// cspell:ignore ascmd zstr ctype codeset fcount errno errstr zmode zuid zgid zctime zmtime zatime dcount tlvs
+// Client of `ascmd`: file operations on an HSTS, through SSH, with the credentials of a transfer user.
+// cspell:ignore ascmd ctype dcount errno errstr fcount zatime zctime zgid zmode zmtime zuid
+
 package utils
 
 import (
@@ -10,791 +10,271 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"os"
 	"os/exec"
-	"reflect"
+	"slices"
+	"strconv"
 	"strings"
-	"unicode/utf8"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 )
 
 const (
-	// Sizes of TLV components
-	TagSize       = 1
-	LengthSize    = 4
-	U32Size       = 4
-	U64Size       = 8
-	END_OF_BUFFER = uint8(0)
-	// The executable command
-	ASCMDCommand = "ascmd"
+	// command of the server that executes the file operations, and version of its protocol
+	ascmdCommand = "ascmd -V2"
+	// first command of the protocol
+	ascmdSessionInit = "session_init --protocol=2"
+	// max wait time for the connection to the server
+	sshConnectTimeout = 10 * time.Second
 )
 
-// TagValue is a TLV (Tag-Length-Value) item of the ascmd protocol.
-type TagValue struct {
-	Tag   uint8
-	Value []byte
+// tags of the results of ascmd
+const (
+	tagStat    = 1
+	tagFolder  = 2
+	tagSize    = 3
+	tagError   = 4
+	tagInfo    = 5
+	tagSuccess = 6
+	tagMounts  = 8
+	tagMd5sum  = 9
+)
+
+// ServerInfo is the information about the server.
+type ServerInfo struct {
+	Platform   string   `json:"platform"`
+	Version    string   `json:"version"`
+	Lang       string   `json:"lang"`
+	Territory  string   `json:"territory"`
+	Codeset    string   `json:"codeset"`
+	LcCtype    string   `json:"lc_ctype"`
+	LcNumeric  string   `json:"lc_numeric"`
+	LcTime     string   `json:"lc_time"`
+	LcAll      string   `json:"lc_all"`
+	Dev        []string `json:"dev"`
+	BrowseCaps string   `json:"browse_caps"`
+	Protocol   uint64   `json:"protocol"`
 }
 
-// Info is the information about the platform.
-type Info struct {
-	Platform   string
-	Version    string
-	Lang       string
-	Territory  string
-	Codeset    string
-	LcCtype    string
-	LcNumeric  string
-	LcTime     string
-	LcAll      string
-	Dev        []string
-	BrowseCaps string
-	Protocol   uint64
-}
-
-// newInfo decodes the information about the platform.
-//
-// Parameters:
-//   - data: TLV data
-//
-// Returns: information about the platform
-func newInfo(data []byte) (*Info, error) {
-	info := &Info{
-		Dev: make([]string, 0),
-	}
-	reader := bufio.NewReader(bytes.NewReader(data))
-	for {
-		tlv, err := readTLV(reader)
-		if err != nil {
-			return nil, err
-		}
-		switch tlv.Tag {
-		case END_OF_BUFFER:
-			return info, nil
-		case 1:
-			if info.Platform, err = decodeZstr("platform", tlv.Value); err != nil {
-				return nil, err
-			}
-		case 2:
-			if info.Version, err = decodeZstr("version", tlv.Value); err != nil {
-				return nil, err
-			}
-		case 3:
-			if info.Lang, err = decodeZstr("lang", tlv.Value); err != nil {
-				return nil, err
-			}
-		case 4:
-			if info.Territory, err = decodeZstr("territory", tlv.Value); err != nil {
-				return nil, err
-			}
-		case 5:
-			if info.Codeset, err = decodeZstr("codeset", tlv.Value); err != nil {
-				return nil, err
-			}
-		case 6:
-			if info.LcCtype, err = decodeZstr("lc_ctype", tlv.Value); err != nil {
-				return nil, err
-			}
-		case 7:
-			if info.LcNumeric, err = decodeZstr("lc_numeric", tlv.Value); err != nil {
-				return nil, err
-			}
-		case 8:
-			if info.LcTime, err = decodeZstr("lc_time", tlv.Value); err != nil {
-				return nil, err
-			}
-		case 9:
-			if info.LcAll, err = decodeZstr("lc_all", tlv.Value); err != nil {
-				return nil, err
-			}
-		case 10:
-			dev, _ := decodeZstr("dev", tlv.Value)
-			info.Dev = append(info.Dev, dev)
-		case 11:
-			if info.BrowseCaps, err = decodeZstr("browse_caps", tlv.Value); err != nil {
-				return nil, err
-			}
-		case 12:
-			if info.Protocol, err = decodeU64("protocol", tlv.Value); err != nil {
-				return nil, err
-			}
-		default:
-			return nil, fmt.Errorf("Unknown TLV type: %d", tlv.Tag)
-		}
-	}
-}
-
-// Mnt is the information about one drive.
-type Mnt struct {
-	Fs     string
-	Dir    string
-	IsA    string
-	Total  uint64
-	Used   uint64
-	Free   uint64
-	Fcount uint64
-	Errno  uint32
-	Errstr string
-}
-
-// Mounts is the information about available drives.
-type Mounts struct {
-	Mounts []Mnt
-}
-
-// newMounts decodes the information about available drives.
-//
-// Parameters:
-//   - data: TLV data
-//
-// Returns: information about available drives
-func newMounts(data []byte) (*Mounts, error) {
-	mounts := &Mounts{
-		Mounts: make([]Mnt, 0),
-	}
-	var mnt *Mnt
-	reader := bufio.NewReader(bytes.NewReader(data))
-	for {
-		tlv, err := readTLV(reader)
-		if err != nil {
-			return nil, err
-		}
-		switch tlv.Tag {
-		case END_OF_BUFFER:
-			if mnt != nil {
-				mounts.Mounts = append(mounts.Mounts, *mnt)
-			}
-			return mounts, nil
-		case 1:
-			if mnt != nil {
-				mounts.Mounts = append(mounts.Mounts, *mnt)
-			}
-			mnt = &Mnt{}
-			if mnt.Fs, err = decodeZstr("fs", tlv.Value); err != nil {
-				return mounts, err
-			}
-		case 2:
-			if mnt.Dir, err = decodeZstr("dir", tlv.Value); err != nil {
-				return mounts, err
-			}
-		case 3:
-			if mnt.IsA, err = decodeZstr("is_a", tlv.Value); err != nil {
-				return mounts, err
-			}
-		case 4:
-			if mnt.Total, err = decodeU64("total", tlv.Value); err != nil {
-				return mounts, err
-			}
-		case 5:
-			if mnt.Used, err = decodeU64("used", tlv.Value); err != nil {
-				return mounts, err
-			}
-		case 6:
-			if mnt.Free, err = decodeU64("free", tlv.Value); err != nil {
-				return mounts, err
-			}
-		case 7:
-			if mnt.Fcount, err = decodeU64("fcount", tlv.Value); err != nil {
-				return mounts, err
-			}
-		case 8:
-			if mnt.Errno, err = decodeU32("errno", tlv.Value); err != nil {
-				return mounts, err
-			}
-		case 9:
-			if mnt.Errstr, err = decodeZstr("errstr", tlv.Value); err != nil {
-				return mounts, err
-			}
-		default:
-			return nil, fmt.Errorf("Unknown TLV type: %d", tlv.Tag)
-		}
-	}
+// Mount is the information about a drive.
+type Mount struct {
+	Fs     string `json:"fs"`
+	Dir    string `json:"dir"`
+	IsA    string `json:"is_a"`
+	Total  uint64 `json:"total"`
+	Used   uint64 `json:"used"`
+	Free   uint64 `json:"free"`
+	Fcount uint64 `json:"fcount"`
+	Errno  uint32 `json:"errno"`
+	Errstr string `json:"errstr"`
 }
 
 // Stat is the information about a file or folder.
 type Stat struct {
-	Name    string
-	Size    uint64
-	Mode    uint32
-	Zmode   string
-	Uid     uint32
-	Zuid    string
-	Gid     uint32
-	Zgid    string
-	Ctime   uint64
-	Zctime  string
-	Mtime   uint64
-	Zmtime  string
-	Atime   uint64
-	Zatime  string
-	Symlink string
-	Errno   uint32
-	Errstr  string
-}
-
-// newStat decodes the information about a file or folder.
-//
-// Parameters:
-//   - data: TLV data
-//
-// Returns: information about a file or folder
-func newStat(data []byte) (*Stat, error) {
-	stat := &Stat{
-		Name:    "",
-		Size:    0,
-		Mode:    0,
-		Zmode:   "",
-		Uid:     0,
-		Zuid:    "",
-		Gid:     0,
-		Zgid:    "",
-		Ctime:   0,
-		Zctime:  "",
-		Mtime:   0,
-		Zmtime:  "",
-		Atime:   0,
-		Zatime:  "",
-		Symlink: "",
-		Errno:   0,
-		Errstr:  "",
-	}
-	reader := bufio.NewReader(bytes.NewReader(data))
-	for {
-		tlv, err := readTLV(reader)
-		if err != nil {
-			return nil, err
-		}
-		switch tlv.Tag {
-		case END_OF_BUFFER:
-			return stat, nil
-		case 1:
-			if stat.Name, err = decodeZstr("name", tlv.Value); err != nil {
-				return stat, err
-			}
-		case 2:
-			if stat.Size, err = decodeU64("size", tlv.Value); err != nil {
-				return nil, err
-			}
-		case 3:
-			if stat.Mode, err = decodeU32("mode", tlv.Value); err != nil {
-				return nil, err
-			}
-		case 4:
-			if stat.Zmode, err = decodeZstr("zmode", tlv.Value); err != nil {
-				return stat, err
-			}
-		case 5:
-			if stat.Uid, err = decodeU32("uid", tlv.Value); err != nil {
-				return nil, err
-			}
-		case 6:
-			if stat.Zuid, err = decodeZstr("zuid", tlv.Value); err != nil {
-				return stat, err
-			}
-		case 7:
-			if stat.Gid, err = decodeU32("gid", tlv.Value); err != nil {
-				return nil, err
-			}
-		case 8:
-			if stat.Zgid, err = decodeZstr("zgid", tlv.Value); err != nil {
-				return stat, err
-			}
-		case 9:
-			if stat.Ctime, err = decodeU64("ctime", tlv.Value); err != nil {
-				return nil, err
-			}
-		case 10:
-			if stat.Zctime, err = decodeZstr("zctime", tlv.Value); err != nil {
-				return stat, err
-			}
-		case 11:
-			if stat.Mtime, err = decodeU64("mtime", tlv.Value); err != nil {
-				return nil, err
-			}
-		case 12:
-			if stat.Zmtime, err = decodeZstr("zmtime", tlv.Value); err != nil {
-				return stat, err
-			}
-		case 13:
-			if stat.Atime, err = decodeU64("atime", tlv.Value); err != nil {
-				return nil, err
-			}
-		case 14:
-			if stat.Zatime, err = decodeZstr("zatime", tlv.Value); err != nil {
-				return stat, err
-			}
-		case 15:
-			if stat.Symlink, err = decodeZstr("symlink", tlv.Value); err != nil {
-				return stat, err
-			}
-		case 16:
-			if stat.Errno, err = decodeU32("errno", tlv.Value); err != nil {
-				return nil, err
-			}
-		case 17:
-			if stat.Errstr, err = decodeZstr("errstr", tlv.Value); err != nil {
-				return stat, err
-			}
-		default:
-			return nil, fmt.Errorf("Unknown TLV tag: %d", tlv.Tag)
-		}
-	}
+	Name    string `json:"name"`
+	Size    uint64 `json:"size"`
+	Mode    uint32 `json:"mode"`
+	Zmode   string `json:"zmode"`
+	UID     uint32 `json:"uid"`
+	Zuid    string `json:"zuid"`
+	GID     uint32 `json:"gid"`
+	Zgid    string `json:"zgid"`
+	Ctime   uint64 `json:"ctime"`
+	Zctime  string `json:"zctime"`
+	Mtime   uint64 `json:"mtime"`
+	Zmtime  string `json:"zmtime"`
+	Atime   uint64 `json:"atime"`
+	Zatime  string `json:"zatime"`
+	Symlink string `json:"symlink"`
+	Errno   uint32 `json:"errno"`
+	Errstr  string `json:"errstr"`
 }
 
 // Size is the size information about a file or folder.
 type Size struct {
-	Size         uint64
-	Fcount       uint32
-	Dcount       uint32
-	FailedFcount uint32
-	FailedDcount uint32
+	Size         uint64 `json:"size"`
+	Fcount       uint32 `json:"fcount"`
+	Dcount       uint32 `json:"dcount"`
+	FailedFcount uint32 `json:"failed_fcount"`
+	FailedDcount uint32 `json:"failed_dcount"`
 }
 
-// newSize decodes the size information about a file or folder.
+// AsCmd is a client of `ascmd`: file operations on an HSTS.
 //
-// Parameters:
-//   - data: TLV data
-//
-// Returns: size information
-func newSize(data []byte) (*Size, error) {
-	size := &Size{
-		Size:         0,
-		Fcount:       0,
-		Dcount:       0,
-		FailedFcount: 0,
-		FailedDcount: 0,
-	}
-	reader := bufio.NewReader(bytes.NewReader(data))
-	for {
-		tlv, err := readTLV(reader)
-		if err != nil {
-			return nil, err
-		}
-		switch tlv.Tag {
-		case END_OF_BUFFER:
-			return size, nil
-		case 1:
-			if size.Size, err = decodeU64("size", tlv.Value); err != nil {
-				return nil, err
-			}
-		case 2:
-			if size.Fcount, err = decodeU32("fcount", tlv.Value); err != nil {
-				return nil, err
-			}
-		case 3:
-			if size.Dcount, err = decodeU32("dcount", tlv.Value); err != nil {
-				return nil, err
-			}
-		case 4:
-			if size.FailedFcount, err = decodeU32("failed_fcount", tlv.Value); err != nil {
-				return nil, err
-			}
-		case 5:
-			if size.FailedDcount, err = decodeU32("failed_dcount", tlv.Value); err != nil {
-				return nil, err
-			}
-		default:
-			return nil, fmt.Errorf("Unknown TLV tag: %d", tlv.Tag)
-		}
-	}
-}
-
-// CommandError is the error returned by a command.
-type CommandError struct {
-	Errno  uint32
-	Errstr string
-}
-
-// newCommandError decodes the error returned by a command.
-//
-// Parameters:
-//   - data: TLV data
-//
-// Returns: error of the command
-func newCommandError(data []byte) (*CommandError, error) {
-	error := &CommandError{
-		Errno:  0,
-		Errstr: "",
-	}
-	reader := bufio.NewReader(bytes.NewReader(data))
-	for {
-		tlv, err := readTLV(reader)
-		if err != nil {
-			return nil, err
-		}
-		switch tlv.Tag {
-		case END_OF_BUFFER:
-			return error, nil
-		case 1:
-			if error.Errno, err = decodeU32("errno", tlv.Value); err != nil {
-				return nil, err
-			}
-		case 2:
-			if error.Errstr, err = decodeZstr("errstr", tlv.Value); err != nil {
-				return nil, err
-			}
-		default:
-			return nil, fmt.Errorf("Unknown TLV tag: %d", tlv.Tag)
-		}
-	}
-}
-
-// Md5sum is the MD5 checksum of a file.
-type Md5sum struct {
-	Md5sum string
-}
-
-// newMd5sum decodes the MD5 checksum of a file.
-//
-// Parameters:
-//   - data: TLV data
-//
-// Returns: MD5 checksum
-func newMd5sum(data []byte) (*Md5sum, error) {
-	md5sum := &Md5sum{
-		Md5sum: "",
-	}
-	reader := bufio.NewReader(bytes.NewReader(data))
-	for {
-		tlv, err := readTLV(reader)
-		if err != nil {
-			return nil, err
-		}
-		switch tlv.Tag {
-		case END_OF_BUFFER:
-			return md5sum, nil
-		case 1:
-			if md5sum.Md5sum, err = decodeZstr("md5sum", tlv.Value); err != nil {
-				return nil, err
-			}
-		default:
-			return nil, fmt.Errorf("Unknown TLV tag: %d", tlv.Tag)
-		}
-	}
-}
-
-// CommandSuccess is the success of a command.
-type CommandSuccess struct {
-}
-
-// CommandExit is the end of the ascmd session.
-type CommandExit struct {
-}
-
-// CommandResult is the result of a command.
-type CommandResult struct {
-	Result interface{}
-}
-
-// String gets the text of the result.
-//
-// Returns: text of the result
-func (c CommandResult) String() string {
-	// Customize this to show meaningful data
-	return fmt.Sprintf("%+v", c.Result)
-}
-
-// newCommandResult decodes the result of a command.
-//
-// Parameters:
-//   - typeValue: TLV item
-//
-// Returns: result of the command
-func newCommandResult(typeValue *TagValue) (*CommandResult, error) {
-	switch typeValue.Tag {
-	case END_OF_BUFFER:
-		return nil, fmt.Errorf("Buffer is empty")
-	case 1:
-		stat, err := newStat(typeValue.Value)
-		if err != nil {
-			return nil, err
-		}
-		return &CommandResult{Result: stat}, nil
-
-	case 2:
-		dir := []Stat{}
-		reader := bufio.NewReader(bytes.NewReader(typeValue.Value))
-		for {
-			// finish if reader is empty
-			_, err := reader.Peek(1)
-			if err == io.EOF {
-				break
-			}
-			tlv, err := readTLV(reader)
-			if err != nil {
-				return nil, err
-			}
-			if tlv.Tag != 1 {
-				return nil, fmt.Errorf("Expected tag 1, got %d", tlv.Tag)
-			}
-			stat, err := newStat(tlv.Value)
-			if err != nil {
-				return nil, err
-			}
-			dir = append(dir, *stat)
-		}
-		return &CommandResult{Result: dir}, nil
-
-	case 3:
-		size, err := newSize(typeValue.Value)
-		if err != nil {
-			return nil, err
-		}
-		return &CommandResult{Result: size}, nil
-
-	case 4:
-		cmdErr, err := newCommandError(typeValue.Value)
-		if err != nil {
-			return nil, err
-		}
-		return &CommandResult{Result: cmdErr}, nil
-
-	case 5:
-		info, err := newInfo(typeValue.Value)
-		if err != nil {
-			return nil, err
-		}
-		return &CommandResult{Result: info}, nil
-
-	case 6:
-		return &CommandResult{Result: &CommandSuccess{}}, nil // Success (empty struct)
-	case 7:
-		return &CommandResult{Result: &CommandExit{}}, nil // Exit (empty struct)
-	case 8:
-		mounts, err := newMounts(typeValue.Value)
-		if err != nil {
-			return nil, err
-		}
-		return &CommandResult{Result: mounts}, nil
-	case 9:
-		md5sum, err := newMd5sum(typeValue.Value)
-		if err != nil {
-			return nil, err
-		}
-		return &CommandResult{Result: md5sum}, nil
-	default:
-		return nil, fmt.Errorf("Unknown TLV tag: %d", typeValue.Tag)
-	}
-}
-
-// readTLV reads a TLV item.
-//
-// Parameters:
-//   - reader: reader of the ascmd output
-//
-// Returns: TLV item
-func readTLV(reader *bufio.Reader) (*TagValue, error) {
-	t := make([]byte, TagSize)
-	if _, err := io.ReadFull(reader, t); err != nil {
-		if err == io.EOF {
-			return &TagValue{Tag: END_OF_BUFFER, Value: []byte{}}, nil
-		}
-		return nil, err
-	}
-	lengthBuf := make([]byte, LengthSize)
-	if _, err := io.ReadFull(reader, lengthBuf); err != nil {
-		return nil, err
-	}
-	length := binary.BigEndian.Uint32(lengthBuf)
-	value := make([]byte, length)
-	if _, err := io.ReadFull(reader, value); err != nil {
-		return nil, err
-	}
-	return &TagValue{Tag: t[0], Value: value}, nil
-}
-
-// AsCmd is a client of the `ascmd` protocol: file operations on Aspera HSTS.
+// The client writes commands in text. The results are TLV items: tag (1 byte), length (4 bytes, big endian), and value.
+// The value of a result is a list of fields, also TLV items.
 type AsCmd struct {
-	stdin   io.Writer
-	stdout  io.Reader
-	version uint32
+	stdin  io.WriteCloser
+	stdout *bufio.Reader
+	// waits for the end of ascmd, and closes the connection
+	wait func() error
 }
 
-// NewAsCmd creates an ascmd client, and starts the protocol.
-//
-// Parameters:
-//   - stdin: channel to which commands are written
-//   - stdout: channel from which TLV items are read
-//   - host: address of the server, to traverse a proxy
-//   - version: protocol version: 1 or 2
+// tlvItem is a TLV (tag, length, value) item of the ascmd protocol.
+type tlvItem struct {
+	tag   uint8
+	value []byte
+}
+
+// NewAsCmdLocal starts ascmd on this computer.
 //
 // Returns: ascmd client
-func NewAsCmd(stdin io.Writer, stdout io.Reader, host string, version uint32) (*AsCmd, error) {
-	if stdin == nil {
-		panic("Stdin is nil")
+func NewAsCmdLocal() (*AsCmd, error) {
+	command := strings.Fields(ascmdCommand)
+	process := exec.Command(command[0], command[1:]...)
+	// this variable is set in an SSH session: here, ascmd is not started by SSH
+	process.Env = append(os.Environ(), "SSH_CLIENT=")
+	stdin, err := process.StdinPipe()
+	if err != nil {
+		return nil, err
 	}
-	if stdout == nil {
-		panic("Stdout is nil")
+	stdout, err := process.StdoutPipe()
+	if err != nil {
+		return nil, err
 	}
+	if err := process.Start(); err != nil {
+		return nil, fmt.Errorf("Failed to start ascmd: %w", err)
+	}
+	return newAsCmd(stdin, stdout, process.Wait, ascmdSessionInit)
+}
 
-	ascmd := &AsCmd{
-		stdin:   stdin,
-		stdout:  stdout,
-		version: version,
+// NewAsCmdRemote starts ascmd on the server, through SSH.
+//
+// Parameters:
+//   - host: address of the server
+//   - port: SSH port
+//   - username: transfer user
+//   - password: password of the user
+//
+// Returns: ascmd client
+func NewAsCmdRemote(host string, port int, username, password string) (*AsCmd, error) {
+	connection, err := ssh.Dial("tcp", net.JoinHostPort(host, strconv.Itoa(port)), &ssh.ClientConfig{
+		User: username,
+		Auth: []ssh.AuthMethod{ssh.Password(password)},
+		// for tests only: in production, verify the host key of the server, else another server can take its place
+		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
+		Timeout:         sshConnectTimeout,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("Failed to connect to server: %w", err)
 	}
-	switch version {
-	case 1:
-		// No initialization needed for version 1
-	case 2:
-		command := "session_init --protocol=2"
-		if host != "" {
-			command += fmt.Sprintf(" --host=%s", host)
+	client, err := startRemote(connection, host)
+	if err != nil {
+		connection.Close()
+		return nil, err
+	}
+	return client, nil
+}
+
+// startRemote starts ascmd in an SSH connection.
+//
+// Parameters:
+//   - connection: SSH connection to the server, closed at the end of ascmd
+//   - host: address of the server
+//
+// Returns: ascmd client
+func startRemote(connection *ssh.Client, host string) (*AsCmd, error) {
+	session, err := connection.NewSession()
+	if err != nil {
+		return nil, err
+	}
+	stdin, err := session.StdinPipe()
+	if err != nil {
+		return nil, err
+	}
+	stdout, err := session.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	if err := session.Start(ascmdCommand); err != nil {
+		return nil, fmt.Errorf("Failed to start ascmd: %w", err)
+	}
+	wait := func() error {
+		defer connection.Close()
+		return session.Wait()
+	}
+	// `--host`: to traverse a proxy
+	return newAsCmd(stdin, stdout, wait, fmt.Sprintf("%s --host=%s", ascmdSessionInit, host))
+}
+
+// newAsCmd creates a client of ascmd, and starts the protocol.
+//
+// Parameters:
+//   - stdin: input of ascmd
+//   - stdout: output of ascmd
+//   - wait: function that waits for the end of ascmd
+//   - sessionInit: first command
+//
+// Returns: ascmd client
+func newAsCmd(stdin io.WriteCloser, stdout io.Reader, wait func() error, sessionInit string) (*AsCmd, error) {
+	client := &AsCmd{stdin: stdin, stdout: bufio.NewReader(stdout), wait: wait}
+	if _, err := client.execute(sessionInit, nil, tagInfo); err != nil {
+		// do not leave ascmd running
+		client.Terminate()
+		return nil, err
+	}
+	return client, nil
+}
+
+// Terminate terminates ascmd with the command `as_exit`, and closes the connection.
+func (a *AsCmd) Terminate() {
+	// if the command cannot be sent, ascmd ends when its input is closed
+	if err := a.sendCommand("exit"); err != nil {
+		slog.Warn(fmt.Sprintf("Failed to send command: %s", err))
+	}
+	a.stdin.Close()
+	if err := a.wait(); err != nil {
+		slog.Warn(fmt.Sprintf("Ascmd failed: %s", err))
+		return
+	}
+	slog.Debug("Ascmd terminated")
+}
+
+// Info gets the information about the server.
+//
+// Returns: information about the server
+func (a *AsCmd) Info() (*ServerInfo, error) {
+	result, err := a.execute("info", nil, tagInfo)
+	if err != nil {
+		return nil, err
+	}
+	info := &ServerInfo{}
+	return info, decodeFields(result.value,
+		&info.Platform, &info.Version, &info.Lang, &info.Territory, &info.Codeset, &info.LcCtype, &info.LcNumeric,
+		&info.LcTime, &info.LcAll, &info.Dev, &info.BrowseCaps, &info.Protocol)
+}
+
+// Df gets the information about the drives.
+//
+// Returns: information about the drives
+func (a *AsCmd) Df() ([]Mount, error) {
+	result, err := a.execute("df", nil, tagMounts)
+	if err != nil {
+		return nil, err
+	}
+	fields, err := readItems(result.value)
+	if err != nil {
+		return nil, err
+	}
+	mounts := []Mount{}
+	for _, field := range fields {
+		// the fields of all drives are in the same list: the first field starts a new drive
+		if field.tag == 1 {
+			mounts = append(mounts, Mount{})
 		}
-		if err := ascmd.sendCommand(command); err != nil {
+		if len(mounts) == 0 {
+			return nil, fmt.Errorf("Unexpected tag: %d", field.tag)
+		}
+		mount := &mounts[len(mounts)-1]
+		if err := field.decode(&mount.Fs, &mount.Dir, &mount.IsA, &mount.Total, &mount.Used, &mount.Free,
+			&mount.Fcount, &mount.Errno, &mount.Errstr); err != nil {
 			return nil, err
 		}
-	default:
-		return nil, fmt.Errorf("Unsupported ascmd version: %d", version)
 	}
-	// Read the first TLV response
-	initialReader := bufio.NewReader(ascmd.stdout)
-	data, err := readTLV(initialReader)
-	if err != nil {
-		return nil, err
-	}
-	if data.Tag != 5 {
-		return nil, fmt.Errorf("Expected tag 5, got: %d", data.Tag)
-	}
-	if _, err := newInfo(data.Value); err != nil {
-		return nil, err
-	}
-	return ascmd, nil
-}
-
-// sendCommand sends a command to ascmd.
-//
-// Parameters:
-//   - command: command, without `as_` prefix
-func (a *AsCmd) sendCommand(command string) error {
-	logger.Debugf("Sending command: as_%s", command)
-	command = fmt.Sprintf("as_%s\n", command)
-	_, err := a.stdin.Write([]byte(command))
-	if err != nil {
-		return err
-	}
-	return nil
-}
-
-// executeCommandRes executes a command, and gets the result.
-//
-// Parameters:
-//   - command: command, without `as_` prefix
-//   - args: arguments of the command
-//
-// Returns: result of the command
-func (a *AsCmd) executeCommandRes(command string, args ...string) (CommandResult, error) {
-	full_command := command
-	if len(args) > 0 {
-		var quotedArgs []string
-		for _, arg := range args {
-			quotedArgs = append(quotedArgs, fmt.Sprintf(`"%s"`, strings.ReplaceAll(strings.ReplaceAll(arg, `"`, `\"`), `\`, `\\`)))
-		}
-		full_command += " " + strings.Join(quotedArgs, " ")
-	}
-	if err := a.sendCommand(full_command); err != nil {
-		return CommandResult{}, err
-	}
-	resultReader := bufio.NewReader(a.stdout)
-	typeValue, err := readTLV(resultReader) // Assuming readTLV is defined elsewhere
-	if err != nil {
-		return CommandResult{}, err
-	}
-	result, err := newCommandResult(typeValue)
-	if err != nil {
-		return CommandResult{}, err
-	}
-	return *result, nil
-}
-
-// executeCommandNoRes executes a command that returns only success or error.
-//
-// Parameters:
-//   - command: command, without `as_` prefix
-//   - args: arguments of the command
-func (a *AsCmd) executeCommandNoRes(command string, args ...string) error {
-	result, err := a.executeCommandRes(command, args...)
-	if err != nil {
-		return err
-	}
-	switch res := result.Result.(type) {
-	case *CommandSuccess:
-		return nil
-	case *CommandError:
-		return fmt.Errorf("Ascmd error: %s", res.Errstr)
-	default:
-		return fmt.Errorf("Unexpected result: %s: %v", reflect.TypeOf(result.Result), result.Result)
-	}
-}
-
-// decodeZstr decodes a zero-terminated string.
-//
-// Parameters:
-//   - name: name of the field, for errors
-//   - buf: data
-//
-// Returns: string
-func decodeZstr(name string, buf []byte) (string, error) {
-	// Check if the last byte is zero
-	if len(buf) == 0 || buf[len(buf)-1] != 0 {
-		return "", fmt.Errorf("Expected zero-terminated buffer in decodeZstr(%s): %v", name, buf)
-	}
-	// Remove the last zero byte and convert the rest to a string
-	decodedString := string(buf[:len(buf)-1])
-	// Check for invalid UTF-8 characters
-	if !utf8.ValidString(decodedString) {
-		return "", errors.New("Invalid UTF-8 sequence")
-	}
-	return decodedString, nil
-}
-
-// decodeU64 decodes a 64-bit unsigned integer.
-//
-// Parameters:
-//   - fieldName: name of the field, for errors
-//   - data: data
-//
-// Returns: integer
-func decodeU64(fieldName string, data []byte) (uint64, error) {
-	if len(data) != U64Size {
-		return 0, fmt.Errorf("Invalid length for %s: expected %d, got %d", fieldName, U64Size, len(data))
-	}
-	result := binary.BigEndian.Uint64(data)
-	return result, nil
-}
-
-// decodeU32 decodes a 32-bit unsigned integer.
-//
-// Parameters:
-//   - fieldName: name of the field, for errors
-//   - data: data
-//
-// Returns: integer
-func decodeU32(fieldName string, data []byte) (uint32, error) {
-	if len(data) != U32Size {
-		return 0, fmt.Errorf("Invalid length for %s: expected %d, got %d", fieldName, U32Size, len(data))
-	}
-	result := binary.BigEndian.Uint32(data)
-	return result, nil
-}
-
-// Info gets the information about the platform.
-//
-// Returns: information about the platform
-func (a *AsCmd) Info() (Info, error) {
-	command := "info"
-	result, err := a.executeCommandRes(command)
-	if err != nil {
-		return Info{}, err
-	}
-	switch res := result.Result.(type) {
-	case Info:
-		return res, nil
-	case *CommandError:
-		return Info{}, fmt.Errorf("Ascmd error: %s", res.Errstr)
-	default:
-		return Info{}, fmt.Errorf("Unexpected result: %s: %s: %v", command, reflect.TypeOf(result.Result), result.Result)
-	}
+	return mounts, nil
 }
 
 // Ls gets the information about a file, or about the files in a folder.
@@ -804,29 +284,31 @@ func (a *AsCmd) Info() (Info, error) {
 //
 // Returns: information about the files
 func (a *AsCmd) Ls(path string) ([]Stat, error) {
-	command := "ls"
-	result, err := a.executeCommandRes(command, path)
+	result, err := a.execute("ls", []string{path}, tagStat, tagFolder)
 	if err != nil {
 		return nil, err
 	}
-	switch res := result.Result.(type) {
-	case []Stat:
-		return result.Result.([]Stat), nil
-	case *Stat:
-		return []Stat{*res}, nil
-	case *CommandError:
-		return nil, fmt.Errorf("Ascmd error: %s", res.Errstr)
-	default:
-		return nil, fmt.Errorf("Unexpected result: %s: %s: %v", command, reflect.TypeOf(result.Result), result.Result)
+	items := []tlvItem{result}
+	if result.tag == tagFolder {
+		if items, err = readItems(result.value); err != nil {
+			return nil, err
+		}
 	}
-}
-
-// Rm deletes a file or folder.
-//
-// Parameters:
-//   - path: path of the file or folder
-func (a *AsCmd) Rm(path string) error {
-	return a.executeCommandNoRes("rm", path)
+	files := []Stat{}
+	for _, item := range items {
+		if item.tag != tagStat {
+			return nil, fmt.Errorf("Unexpected tag: %d", item.tag)
+		}
+		file := Stat{}
+		if err := decodeFields(item.value,
+			&file.Name, &file.Size, &file.Mode, &file.Zmode, &file.UID, &file.Zuid, &file.GID, &file.Zgid,
+			&file.Ctime, &file.Zctime, &file.Mtime, &file.Zmtime, &file.Atime, &file.Zatime,
+			&file.Symlink, &file.Errno, &file.Errstr); err != nil {
+			return nil, err
+		}
+		files = append(files, file)
+	}
+	return files, nil
 }
 
 // Du gets the size information about a file or folder.
@@ -835,65 +317,14 @@ func (a *AsCmd) Rm(path string) error {
 //   - path: path of the file or folder
 //
 // Returns: size information
-func (a *AsCmd) Du(path string) (Size, error) {
-	command := "du"
-	result, err := a.executeCommandRes(command, path)
+func (a *AsCmd) Du(path string) (*Size, error) {
+	result, err := a.execute("du", []string{path}, tagSize)
 	if err != nil {
-		return Size{}, err
+		return nil, err
 	}
-	switch res := result.Result.(type) {
-	case *Size:
-		return *res, nil
-	case *CommandError:
-		return Size{}, fmt.Errorf("Ascmd error: %s", res.Errstr)
-	default:
-		return Size{}, fmt.Errorf("Unexpected result: %s: %s: %v", command, reflect.TypeOf(result.Result), result.Result)
-	}
-}
-
-// Mkdir creates a folder.
-//
-// Parameters:
-//   - path: path of the folder
-func (a *AsCmd) Mkdir(path string) error {
-	return a.executeCommandNoRes("mkdir", path)
-}
-
-// Cp copies a file or folder.
-//
-// Parameters:
-//   - source: path of the source
-//   - destination: path of the destination
-func (a *AsCmd) Cp(source, destination string) error {
-	return a.executeCommandNoRes("cp", source, destination)
-}
-
-// Mv moves a file or folder.
-//
-// Parameters:
-//   - source: path of the source
-//   - destination: path of the destination
-func (a *AsCmd) Mv(source, destination string) error {
-	return a.executeCommandNoRes("mv", source, destination)
-}
-
-// Df gets the information about available drives.
-//
-// Returns: information about available drives
-func (a *AsCmd) Df() (Mounts, error) {
-	command := "df"
-	result, err := a.executeCommandRes(command)
-	if err != nil {
-		return Mounts{}, err
-	}
-	switch res := result.Result.(type) {
-	case *Mounts:
-		return *res, nil
-	case *CommandError:
-		return Mounts{}, fmt.Errorf("Ascmd error: %s", res.Errstr)
-	default:
-		return Mounts{}, fmt.Errorf("Unexpected result: %s: %s: %v", command, reflect.TypeOf(result.Result), result.Result)
-	}
+	size := &Size{}
+	return size, decodeFields(result.value,
+		&size.Size, &size.Fcount, &size.Dcount, &size.FailedFcount, &size.FailedDcount)
 }
 
 // Md5sum gets the MD5 checksum of a file.
@@ -903,158 +334,185 @@ func (a *AsCmd) Df() (Mounts, error) {
 //
 // Returns: MD5 checksum
 func (a *AsCmd) Md5sum(path string) (string, error) {
-	command := "md5sum"
-	result, err := a.executeCommandRes(command, path)
+	result, err := a.execute("md5sum", []string{path}, tagMd5sum)
 	if err != nil {
 		return "", err
 	}
-	switch res := result.Result.(type) {
-	case *Md5sum:
-		return res.Md5sum, nil
-	case *CommandError:
-		return "", fmt.Errorf("Ascmd error: %s", res.Errstr)
-	default:
-		return "", fmt.Errorf("Unexpected result: %s: %s: %v", command, reflect.TypeOf(result.Result), result.Result)
-	}
+	var md5sum string
+	err = decodeFields(result.value, &md5sum)
+	return md5sum, err
 }
 
-// Terminate terminates the ascmd session with the `as_exit` command.
-func (a *AsCmd) Terminate() error {
-	return a.sendCommand("exit")
-}
-
-//===============================================
-
-// AsCmdLocal is ascmd executed locally, for tests.
-type AsCmdLocal struct {
-	*AsCmd
-	cmd *exec.Cmd
-}
-
-// NewAsCmdLocal starts ascmd locally, for tests.
+// Cp copies a file or folder.
 //
 // Parameters:
-//   - protocol: protocol version: 1 or 2
-//
-// Returns: ascmd client
-func NewAsCmdLocal(protocol uint32) (*AsCmdLocal, error) {
-	cmd := exec.Command(ASCMDCommand)
-	cmd.Env = append(os.Environ(), "SSH_CLIENT=")
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		return nil, fmt.Errorf("Failed to open stdin: %w", err)
-	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return nil, fmt.Errorf("Failed to open stdout: %w", err)
-	}
-	if protocol != 1 {
-		cmd.Args = append(cmd.Args, fmt.Sprintf("-V%d", protocol))
-	}
-	err = cmd.Start()
-	if err != nil {
-		return nil, fmt.Errorf("Failed to start ascmd: %w", err)
-	}
-	ascmdAgent, err := NewAsCmd(stdin, stdout, "", uint32(protocol))
-	if err != nil {
-		return nil, fmt.Errorf("Failed to create ascmd agent: %w", err)
-	}
-	return &AsCmdLocal{
-		AsCmd: ascmdAgent,
-		cmd:   cmd,
-	}, nil
+//   - source: path of the source
+//   - destination: path of the destination
+func (a *AsCmd) Cp(source, destination string) error {
+	_, err := a.execute("cp", []string{source, destination}, tagSuccess)
+	return err
 }
 
-// Terminate terminates the ascmd session, and waits for the end of ascmd.
-func (self *AsCmdLocal) Terminate() error {
-	err := self.cmd.Wait()
-	if err != nil {
-		return fmt.Errorf("Ascmd exited with code %d", self.cmd.ProcessState.ExitCode())
+// Mv moves a file or folder.
+//
+// Parameters:
+//   - source: path of the source
+//   - destination: path of the destination
+func (a *AsCmd) Mv(source, destination string) error {
+	_, err := a.execute("mv", []string{source, destination}, tagSuccess)
+	return err
+}
+
+// Rm deletes a file or folder.
+//
+// Parameters:
+//   - path: path of the file or folder
+func (a *AsCmd) Rm(path string) error {
+	_, err := a.execute("rm", []string{path}, tagSuccess)
+	return err
+}
+
+// Mkdir creates a folder.
+//
+// Parameters:
+//   - path: path of the folder
+func (a *AsCmd) Mkdir(path string) error {
+	_, err := a.execute("mkdir", []string{path}, tagSuccess)
+	return err
+}
+
+// execute executes a command, and gets its result.
+//
+// Parameters:
+//   - command: command, without `as_` prefix
+//   - args: arguments of the command
+//   - expectedTags: possible tags of the result
+//
+// Returns: result of the command
+func (a *AsCmd) execute(command string, args []string, expectedTags ...uint8) (tlvItem, error) {
+	for _, arg := range args {
+		command += " " + quoteArgument(arg)
 	}
-	logger.Debug("Ascmd exited with code 0")
+	if err := a.sendCommand(command); err != nil {
+		return tlvItem{}, fmt.Errorf("Failed to send command: %w", err)
+	}
+	result, err := readItem(a.stdout)
+	if err != nil {
+		return tlvItem{}, fmt.Errorf("Failed to read result: %w", err)
+	}
+	if result.tag == tagError {
+		var errno uint32
+		var errstr string
+		if err := decodeFields(result.value, &errno, &errstr); err != nil {
+			return tlvItem{}, err
+		}
+		return tlvItem{}, fmt.Errorf("Ascmd error: %s", errstr)
+	}
+	if !slices.Contains(expectedTags, result.tag) {
+		return tlvItem{}, fmt.Errorf("Unexpected tag: %d", result.tag)
+	}
+	return result, nil
+}
+
+// sendCommand sends a command to ascmd.
+//
+// Parameters:
+//   - command: command, without `as_` prefix
+func (a *AsCmd) sendCommand(command string) error {
+	LogDump("Ascmd command", "as_"+command)
+	_, err := fmt.Fprintf(a.stdin, "as_%s\n", command)
+	return err
+}
+
+// quoteArgument quotes an argument of a command.
+//
+// Parameters:
+//   - arg: argument
+//
+// Returns: argument between quotes, with escaped special characters
+func quoteArgument(arg string) string {
+	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(arg) + `"`
+}
+
+// readItem reads a TLV item.
+//
+// Parameters:
+//   - reader: data
+//
+// Returns: TLV item, or the error `io.EOF` at the end of the data
+func readItem(reader io.Reader) (tlvItem, error) {
+	var header struct {
+		Tag    uint8
+		Length uint32
+	}
+	if err := binary.Read(reader, binary.BigEndian, &header); err != nil {
+		return tlvItem{}, err
+	}
+	value := make([]byte, header.Length)
+	if _, err := io.ReadFull(reader, value); err != nil {
+		return tlvItem{}, err
+	}
+	return tlvItem{tag: header.Tag, value: value}, nil
+}
+
+// readItems reads all TLV items of a value.
+//
+// Parameters:
+//   - data: value with a list of TLV items
+//
+// Returns: TLV items
+func readItems(data []byte) ([]tlvItem, error) {
+	items := []tlvItem{}
+	reader := bytes.NewReader(data)
+	for {
+		item, err := readItem(reader)
+		if errors.Is(err, io.EOF) {
+			return items, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		items = append(items, item)
+	}
+}
+
+// decodeFields decodes the fields of a result.
+//
+// Parameters:
+//   - data: value with a list of fields
+//   - fields: pointers to the fields, in the order of their tags: 1, 2...
+func decodeFields(data []byte, fields ...any) error {
+	items, err := readItems(data)
+	if err != nil {
+		return err
+	}
+	for _, item := range items {
+		if err := item.decode(fields...); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
-// AsCmdRemote is ascmd executed on the server through SSH.
-type AsCmdRemote struct {
-	*AsCmd
-	client  *ssh.Client
-	session *ssh.Session
-}
-
-// NewAsCmdRemote starts ascmd on the server through SSH.
+// decode decodes one field of a result: a string that ends with a zero, a list of strings, or an integer.
 //
 // Parameters:
-//   - host: address of the server
-//   - port: SSH port
-//   - username: transfer user
-//   - password: password of the user
-//   - protocol: protocol version: 1 or 2
-//
-// Returns: ascmd client
-func NewAsCmdRemote(host string, port string, username string, password string, protocol uint32) (*AsCmdRemote, error) {
-	// Initialize SSH connection
-	address := net.JoinHostPort(host, port)
-	conn, err := net.Dial("tcp", address)
-	if err != nil {
-		return nil, fmt.Errorf("Failed to connect to server: %w", err)
+//   - fields: pointers to the fields, in the order of their tags: 1, 2...
+func (i tlvItem) decode(fields ...any) error {
+	if i.tag == 0 || int(i.tag) > len(fields) {
+		return fmt.Errorf("Unexpected tag: %d", i.tag)
 	}
-	sshConfig := &ssh.ClientConfig{
-		User: username,
-		Auth: []ssh.AuthMethod{
-			ssh.Password(password),
-		},
-		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
+	switch field := fields[i.tag-1].(type) {
+	case *string:
+		*field = string(bytes.TrimSuffix(i.value, []byte{0}))
+	case *[]string:
+		*field = append(*field, string(bytes.TrimSuffix(i.value, []byte{0})))
+	default:
+		// the size of the value is the size of the integer
+		if len(i.value) != binary.Size(field) {
+			return fmt.Errorf("Invalid length for tag %d: %d", i.tag, len(i.value))
+		}
+		return binary.Read(bytes.NewReader(i.value), binary.BigEndian, field)
 	}
-	clientConn, chans, reqs, err := ssh.NewClientConn(conn, host, sshConfig)
-	if err != nil {
-		return nil, fmt.Errorf("SSH handshake failed: %w", err)
-	}
-	client := ssh.NewClient(clientConn, chans, reqs)
-
-	session, err := client.NewSession()
-	if err != nil {
-		return nil, fmt.Errorf("Failed to create SSH session: %w", err)
-	}
-
-	ascmdCommand := ASCMDCommand
-	var command string
-	if protocol == 1 {
-		command = ascmdCommand
-	} else {
-		command = fmt.Sprintf("%s -V%d", ascmdCommand, protocol)
-	}
-	stdinPipe, err := session.StdinPipe()
-	if err != nil {
-		return nil, fmt.Errorf("Unable to set up stdin pipe: %w", err)
-	}
-	stdoutPipe, err := session.StdoutPipe()
-	if err != nil {
-		return nil, fmt.Errorf("Unable to set up stdout pipe: %w", err)
-	}
-	if err := session.Start(command); err != nil {
-		return nil, fmt.Errorf("Failed to start command: %w", err)
-	}
-	// Initialize AsCmd agent
-	ascmdAgent, err := NewAsCmd(stdinPipe, stdoutPipe, host, uint32(protocol))
-	if err != nil {
-		return nil, fmt.Errorf("Failed to initialize AsCmd agent: %w", err)
-	}
-	return &AsCmdRemote{
-		AsCmd:   ascmdAgent,
-		client:  client,
-		session: session,
-	}, nil
-}
-
-// Terminate terminates the ascmd session, and closes the SSH connection.
-func (self *AsCmdRemote) Terminate() error {
-	// Wait for session to close
-	if err := self.session.Wait(); err != nil {
-		return fmt.Errorf("Ascmd exited with error: %w", err)
-	}
-	self.session.Close()
-	self.client.Close()
-	logger.Debug("Ascmd exited with code 0")
 	return nil
 }

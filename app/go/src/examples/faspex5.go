@@ -1,88 +1,108 @@
+// Faspex: send a package with local files to myself.
+
 package main
 
 import (
-	"aspera_examples/src/utils"
 	"fmt"
-	"log"
+	"log/slog"
+	"os"
+
+	"aspera_examples/src/utils"
 )
 
 const (
-	F5APIPathV5      = "/api/v5"
-	F5APIPathToken   = "/auth/token"
-	packageName      = "Sample package"
+	// paths below the URL of Faspex
+	faspexAPIPath   = "/api/v5"
+	faspexTokenPath = "/auth/token"
+	packageName     = "Sample package"
+	// number of parallel transfer sessions (typically, 1)
 	transferSessions = 1
+	// files of at least this size, in bytes, are split between sessions
+	multiSessionThreshold = 500000
 )
 
-// main runs the sample, and exits on error.
-func main() {
-	if err := run(); err != nil {
-		log.Fatal(err)
-	}
-}
-
-// run runs the sample.
-// Errors are returned to main, so that deferred calls are executed before exit.
+// run runs the sample: errors are returned to main, so that deferred functions are executed before exit.
 func run() error {
 	config, err := utils.NewConfiguration()
 	if err != nil {
 		return err
 	}
-	transferClient := utils.NewTransferClient(config)
+	transferClient, err := utils.NewTransferClient(config)
+	if err != nil {
+		return err
+	}
 	defer transferClient.Shutdown()
 
-	// Generate a bearer token for each script invocation
-	f5API := utils.NewRest(fmt.Sprintf("%s%s", config.ParamStr("faspex5", "url"), F5APIPathV5))
-	f5API.SetVerify(config.ParamBool("faspex5", "verify", true))
-	f5API.SetBearer(map[string]string{
-		"token_url":     fmt.Sprintf("%s%s", config.ParamStr("faspex5", "url"), F5APIPathToken),
-		"key_pem_path":  config.ParamStr("faspex5", "private_key"),
-		"client_id":     config.ParamStr("faspex5", "client_id"),
-		"client_secret": config.ParamStr("faspex5", "client_secret"),
-		"iss":           config.ParamStr("faspex5", "client_id"),
-		"aud":           config.ParamStr("faspex5", "client_id"),
-		"sub":           fmt.Sprintf("user:%s", config.ParamStr("faspex5", "username")),
-	})
-	if err := f5API.SetDefaultScope(""); err != nil {
+	faspex, err := config.Params("faspex5",
+		"url", "username", "client_id", "client_secret", "private_key")
+	if err != nil {
 		return err
 	}
-	// Create a new package with Faspex 5 API
-	config.Log.Info("Creating package")
-	packageResp, err := f5API.Create("packages", map[string]interface{}{
+	verify, err := config.ParamBool("faspex5", "verify", true)
+	if err != nil {
+		return err
+	}
+	faspexAPI := utils.NewRest(faspex["url"] + faspexAPIPath)
+	faspexAPI.SetVerify(verify)
+	if err := faspexAPI.SetAuthBearer(map[string]string{
+		"token_url":     faspex["url"] + faspexTokenPath,
+		"key_pem_path":  faspex["private_key"],
+		"client_id":     faspex["client_id"],
+		"client_secret": faspex["client_secret"],
+		"iss":           faspex["client_id"],
+		"aud":           faspex["client_id"],
+		"sub":           "user:" + faspex["username"],
+	}); err != nil {
+		return err
+	}
+	if err := faspexAPI.SetDefaultScope(""); err != nil {
+		return err
+	}
+
+	// this allocates a folder for the package on the storage
+	// the type of a recipient is `user` by default: see faspex5_remote for a shared inbox
+	slog.Info("Creating package")
+	var packageInfo struct {
+		ID string `json:"id"`
+	}
+	if err := faspexAPI.Create("packages", map[string]any{
 		"title":      packageName,
-		"recipients": []map[string]string{{"name": config.ParamStr("faspex5", "username")}},
-	})
-	if err != nil {
+		"recipients": []map[string]string{{"name": faspex["username"]}},
+	}, nil, &packageInfo); err != nil {
 		return err
 	}
 
-	// Build payload to specify files to send
-	filesToSend := map[string]interface{}{}
-	if err := config.AddSources(filesToSend, "paths"); err != nil {
+	slog.Info("Getting transfer spec")
+	uploadRequest := map[string]any{}
+	if err := config.AddSources(uploadRequest, "paths"); err != nil {
 		return err
 	}
-
-	config.Log.Info("Getting transfer spec")
-	// transfer_type=connect: transfer spec for a web client, also usable by the Transfer SDK
-	tSpec, err := f5API.Create(fmt.Sprintf("packages/%v/transfer_spec/upload?transfer_type=connect", packageResp["id"]), filesToSend)
-	if err != nil {
+	// transfer_type=connect: transfer spec for a web client, also usable by the Transfer Daemon
+	var tSpec map[string]any
+	if err := faspexAPI.Create(
+		fmt.Sprintf("packages/%s/transfer_spec/upload", packageInfo.ID),
+		uploadRequest, map[string]string{"transfer_type": "connect"}, &tSpec,
+	); err != nil {
 		return err
 	}
-
-	// Optional: multi-session
+	// not used by the Transfer Daemon
+	delete(tSpec, "authentication")
 	if transferSessions != 1 {
 		tSpec["multi_session"] = transferSessions
-		tSpec["multi_session_threshold"] = 500000
+		tSpec["multi_session_threshold"] = multiSessionThreshold
 	}
-
-	// Add file list in transfer spec
 	if err := config.AddSources(tSpec, "paths"); err != nil {
 		return err
 	}
 
-	// Remove `authentication`: not used by the Transfer SDK
-	delete(tSpec, "authentication")
-
-	// Finally send files to package folder on server
-	config.Log.Info("Uploading files")
+	slog.Info("Uploading files")
 	return transferClient.StartTransferAndWait(tSpec)
+}
+
+// main runs the sample, and exits with code 1 on error.
+func main() {
+	if err := run(); err != nil {
+		slog.Error(err.Error())
+		os.Exit(1)
+	}
 }

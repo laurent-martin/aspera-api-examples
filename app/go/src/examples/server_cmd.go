@@ -1,160 +1,151 @@
-// cspell:ignore ascmd zstr ctype codeset fcount errno errstr zmode zuid zgid zctime zmtime zatime dcount tlvs
+// HSTS: execute file operations with ascmd: on this computer, then on the server, through SSH, with a transfer user.
+//
+// The files of the command line are not used.
+// cspell:ignore ascmd
+
 package main
 
 import (
-	"aspera_examples/src/utils"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/url"
-	"path/filepath"
+	"os"
+	"path"
 
-	"go.uber.org/zap"
+	"aspera_examples/src/utils"
 )
 
-var logger *zap.SugaredLogger
+// port of SSH on an HSTS, if not specified in the URL
+const sshDefaultPort = 33001
 
-// performTests performs file operations on the server with ascmd.
+// executeCommands executes file operations with ascmd.
 //
 // Parameters:
-//   - ascmdAgent: ascmd client
-//   - existingFile: path of a file on the server
-//   - writableFolder: path of a folder on the server, where files are created and deleted
-func performTests(ascmdAgent *utils.AsCmd, existingFile, writableFolder string) error {
-	copyFile := filepath.Join(writableFolder, "copied_file")
-	deleteFile := filepath.Join(writableFolder, "todelete_file")
-	deleteDir := filepath.Join(writableFolder, "todelete_dir")
-	if res, err := ascmdAgent.Info(); err != nil {
-		logger.Errorf("Failed to get server information: %s", err)
-	} else {
-		logger.Infof("Server information: %v", res)
-	}
-	if res, err := ascmdAgent.Df(); err != nil {
+//   - ascmd: ascmd client
+//   - file: path of an existing file
+//   - folder: path of a folder, where files are created and deleted
+func executeCommands(ascmd *utils.AsCmd, file, folder string) error {
+	copiedFile := path.Join(folder, "copied_file")
+	movedFile := path.Join(folder, "moved_file")
+	newFolder := path.Join(folder, "new_folder")
+
+	info, err := ascmd.Info()
+	if err != nil {
 		return err
-	} else {
-		logger.Infof("Disk space: %v", res)
 	}
-	if res, err := ascmdAgent.Ls(existingFile); err != nil {
+	utils.LogDump("Server information", info, slog.LevelInfo)
+	mounts, err := ascmd.Df()
+	if err != nil {
 		return err
-	} else {
-		logger.Infof("File information: %v", res)
 	}
-	if res, err := ascmdAgent.Ls(writableFolder); err != nil {
+	utils.LogDump("Disk space", mounts, slog.LevelInfo)
+	files, err := ascmd.Ls(file)
+	if err != nil {
 		return err
-	} else {
-		logger.Infof("Folder content: %v", res)
 	}
-	if res, err := ascmdAgent.Md5sum(existingFile); err != nil {
+	utils.LogDump("File information", files, slog.LevelInfo)
+	size, err := ascmd.Du(file)
+	if err != nil {
 		return err
-	} else {
-		logger.Infof("File MD5: %v", res)
 	}
-	if res, err := ascmdAgent.Du(existingFile); err != nil {
+	utils.LogDump("File size", size, slog.LevelInfo)
+	md5sum, err := ascmd.Md5sum(file)
+	if err != nil {
 		return err
-	} else {
-		logger.Infof("Disk usage: %v", res)
 	}
-	if err := ascmdAgent.Cp(existingFile, copyFile); err != nil {
+	utils.LogDump("File MD5", md5sum, slog.LevelInfo)
+	files, err = ascmd.Ls(folder)
+	if err != nil {
 		return err
-	} else {
-		logger.Info("File copied")
 	}
-	if err := ascmdAgent.Mv(copyFile, deleteFile); err != nil {
+	slog.Info(fmt.Sprintf("Files in folder: %d", len(files)))
+
+	if err := ascmd.Cp(file, copiedFile); err != nil {
 		return err
-	} else {
-		logger.Info("File moved")
 	}
-	if err := ascmdAgent.Rm(deleteFile); err != nil {
+	slog.Info("File copied")
+	if err := ascmd.Mv(copiedFile, movedFile); err != nil {
 		return err
-	} else {
-		logger.Info("File deleted")
 	}
-	if err := ascmdAgent.Mkdir(deleteDir); err != nil {
+	slog.Info("File moved")
+	if err := ascmd.Rm(movedFile); err != nil {
 		return err
-	} else {
-		logger.Info("Folder created")
 	}
-	if err := ascmdAgent.Rm(deleteDir); err != nil {
+	slog.Info("File deleted")
+	if err := ascmd.Mkdir(newFolder); err != nil {
 		return err
-	} else {
-		logger.Info("Folder deleted")
 	}
-	// send "exit"
-	return ascmdAgent.Terminate()
+	slog.Info("Folder created")
+	if err := ascmd.Rm(newFolder); err != nil {
+		return err
+	}
+	slog.Info("Folder deleted")
+	return nil
 }
 
-// testRemote tests ascmd executed on the server through SSH.
+// executeLocal executes file operations with ascmd on this computer.
 //
 // Parameters:
 //   - config: configuration of the samples
-func testRemote(config *utils.Configuration) error {
-	logger.Info("Testing remote ascmd")
-	serverURL := config.ParamStr("server", "url")
-	parsedURL, err := url.Parse(serverURL)
-	if err != nil || parsedURL.Scheme != "ssh" {
+func executeLocal(config *utils.Configuration) error {
+	local, err := config.Params("local", "file", "folder")
+	if err != nil {
+		return err
+	}
+	slog.Info("Starting local ascmd")
+	ascmd, err := utils.NewAsCmdLocal()
+	if err != nil {
+		return err
+	}
+	defer ascmd.Terminate()
+	return executeCommands(ascmd, local["file"], local["folder"])
+}
+
+// executeRemote executes file operations with ascmd on the server.
+//
+// Parameters:
+//   - config: configuration of the samples
+func executeRemote(config *utils.Configuration) error {
+	server, err := config.Params("server", "url", "username", "password", "file_download", "folder_upload")
+	if err != nil {
+		return err
+	}
+	serverURL, err := url.Parse(server["url"])
+	if err != nil {
+		return err
+	}
+	if serverURL.Scheme != "ssh" {
 		return fmt.Errorf("Expecting SSH URL: %s", serverURL)
 	}
-	host := parsedURL.Hostname()
-	port := parsedURL.Port()
-	if port == "" {
-		port = "33001"
-	}
-	username := config.ParamStr("server", "username")
-	password := config.ParamStr("server", "password")
-	ascmdAgent, err := utils.NewAsCmdRemote(host, port, username, password, 2)
+	sshPort, err := utils.URLPort(serverURL, sshDefaultPort)
 	if err != nil {
 		return err
 	}
-	if err := performTests(
-		ascmdAgent.AsCmd,
-		filepath.FromSlash(config.ParamStr("server", "file_download")),
-		filepath.FromSlash(config.ParamStr("server", "folder_upload")),
-	); err != nil {
+	slog.Info("Starting remote ascmd")
+	ascmd, err := utils.NewAsCmdRemote(serverURL.Hostname(), sshPort, server["username"], server["password"])
+	if err != nil {
 		return err
 	}
-	return ascmdAgent.Terminate()
+	defer ascmd.Terminate()
+	return executeCommands(ascmd, server["file_download"], server["folder_upload"])
 }
 
-// testLocal tests ascmd executed locally.
-//
-// Parameters:
-//   - config: configuration of the samples
-func testLocal(config *utils.Configuration) error {
-	logger.Info("Testing local ascmd")
-	ascmdAgent, err := utils.NewAsCmdLocal(1)
-	if err != nil {
-		return err
-	}
-	err = performTests(ascmdAgent.AsCmd, config.ParamStr("local", "file"), config.ParamStr("local", "folder"))
-	if err != nil {
-		return err
-	}
-	return ascmdAgent.Terminate()
-}
-
-// all_tests tests ascmd executed locally, and on the server.
-func all_tests() error {
+// run runs the sample: errors are returned to main, so that deferred functions are executed before exit.
+func run() error {
 	config, err := utils.NewConfiguration()
 	if err != nil {
 		return err
 	}
-	logger = config.Log
-	defer logger.Sync()
-
-	err = testLocal(config)
-	if err != nil {
+	if err := executeLocal(config); err != nil {
 		return err
 	}
-	err = testRemote(config)
-	if err != nil {
-		return err
-	}
-	return nil
+	return executeRemote(config)
 }
 
-// main runs the sample, and exits on error.
+// main runs the sample, and exits with code 1 on error.
 func main() {
-	err := all_tests()
-	if err != nil {
-		log.Fatal(err)
+	if err := run(); err != nil {
+		slog.Error(err.Error())
+		os.Exit(1)
 	}
 }

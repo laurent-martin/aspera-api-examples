@@ -1,4 +1,5 @@
-// Simplified access to Aspera Transfer Daemon client
+// Client of the Aspera Transfer Daemon (transferd): start the daemon, start transfers and wait for their end.
+
 package utils
 
 import (
@@ -7,45 +8,62 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
+	"net"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
 
-	pb "aspera_examples/build/grpc_aspera"
-
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
+
+	// stub code generated from transferd.proto
+	transferd "aspera_examples/build/grpc_aspera"
 )
 
 const (
-	ASCP_LOG_FILE = "aspera-scp-transfer.log"
+	ascpLogFile = "aspera-scp-transfer.log"
 	// default port of transferd if not specified in URL
-	TRANSFERD_DEFAULT_PORT = 55002
-	// max wait time for the connection to the daemon
-	CONNECT_TIMEOUT = 5 * time.Second
+	transferdDefaultPort = 55002
 	// max wait time for the daemon to write its port file
-	STARTUP_TIMEOUT = 10 * time.Second
+	startupTimeout = 10 * time.Second
+	// max wait time for the connection to the daemon
+	connectTimeout = 5 * time.Second
 	// max wait time for the daemon to stop gracefully
-	SHUTDOWN_TIMEOUT = 10 * time.Second
+	shutdownTimeout = 10 * time.Second
+	// time between two checks of the port file
+	pollInterval = 200 * time.Millisecond
 	// extension of the port file, written in `runtime_dir` with port 0: `transferd.<port>.optport`
-	PORT_FILE_EXTENSION = ".optport"
+	portFileExtension = ".optport"
 )
 
-// TransferClient is a client of the Aspera Transfer Daemon (transferd): start the daemon, start transfers and wait for their end.
+// log levels of ascp in the configuration of the daemon
+var ascpLevels = map[string]int{"info": 0, "debug": 1, "trace": 2}
+
+// content of the port file
+var portRegex = regexp.MustCompile(`^[0-9]+$`)
+
+// TransferClient is a client of the Aspera Transfer Daemon (transferd):
+// start the daemon, start transfers and wait for their end.
 type TransferClient struct {
-	config             *Configuration
-	serverAddress      string
-	serverPort         int
-	transferDaemonProc *exec.Cmd
-	// receives the result of Wait() when the daemon exits
-	daemonExited    chan error
+	config        *Configuration
+	serverAddress string
+	// port 0: the daemon chooses a free port
+	configuredPort int
+	serverPort     int
+	daemonProcess  *exec.Cmd
+	// closed when the daemon exits
+	daemonExited    chan struct{}
 	channel         *grpc.ClientConn
-	transferService pb.TransferServiceClient
+	transferService transferd.TransferServiceClient
+	daemonPath      string
 	daemonName      string
 	// folder of the configuration, output and logs of the daemon: a new one for each start
 	daemonFolder string
@@ -54,169 +72,393 @@ type TransferClient struct {
 	runtimeDir string
 }
 
+// SetupError is an error in a response of the Node API.
+type SetupError struct {
+	UserMessage string `json:"user_message"`
+}
+
+// SetupResponse is the response of the Node API (`upload_setup`).
+type SetupResponse struct {
+	Error         *SetupError `json:"error"`
+	TransferSpecs []struct {
+		Error        *SetupError    `json:"error"`
+		TransferSpec map[string]any `json:"transfer_spec"`
+	} `json:"transfer_specs"`
+}
+
 // NewTransferClient creates a transfer client.
 //
 // Parameters:
 //   - config: configuration of the samples
 //
 // Returns: transfer client
-func NewTransferClient(config *Configuration) *TransferClient {
-	sdkURL, err := url.Parse(config.ParamStr("trsdk", "url"))
+func NewTransferClient(config *Configuration) (*TransferClient, error) {
+	urlParam, err := config.Param("trsdk", "url")
 	if err != nil {
-		config.Log.Fatalf("Invalid URL: %s", config.ParamStr("trsdk", "url"))
+		return nil, err
+	}
+	daemonURL, err := url.Parse(urlParam)
+	if err != nil {
+		return nil, err
+	}
+	port, err := URLPort(daemonURL, transferdDefaultPort)
+	if err != nil {
+		return nil, err
+	}
+	daemonPath, err := config.GetPath("sdk_daemon")
+	if err != nil {
+		return nil, err
 	}
 	return &TransferClient{
-		config:        config,
-		daemonName:    filepath.Base(config.GetPath("sdk_daemon")),
-		serverAddress: sdkURL.Hostname(),
-		serverPort:    GetPortOrDefault(sdkURL, TRANSFERD_DEFAULT_PORT),
-	}
+		config:         config,
+		serverAddress:  daemonURL.Hostname(),
+		configuredPort: port,
+		serverPort:     port,
+		daemonPath:     daemonPath,
+		daemonName:     filepath.Base(daemonPath),
+	}, nil
 }
 
-// CreateConfigFile creates the configuration file of the daemon.
+// createConfigFile creates the configuration file of the daemon.
+//
 // See: https://developer.ibm.com/apis/catalog/aspera--aspera-transfer-sdk/Configuration%20File
 //
 // Parameters:
 //   - confFile: path of the configuration file
-func (tc *TransferClient) CreateConfigFile(confFile string) error {
-	ascpLevel := tc.config.ParamStr("trsdk", "ascp_level")
-	var ascpIntLevel int
-	switch ascpLevel {
-	case "info":
-		ascpIntLevel = 0
-	case "debug":
-		ascpIntLevel = 1
-	case "trace":
-		ascpIntLevel = 2
-	default:
-		return fmt.Errorf("Invalid ascp_level: %s", ascpLevel)
+func (t *TransferClient) createConfigFile(confFile string) error {
+	levels, err := t.config.Params("trsdk", "level", "ascp_level")
+	if err != nil {
+		return err
 	}
-
-	configInfo := map[string]interface{}{
-		"address":       tc.serverAddress,
-		"port":          tc.serverPort,
-		"log_directory": tc.daemonFolder,
-		"log_level":     tc.config.ParamStr("trsdk", "level"),
-		"fasp_runtime": map[string]interface{}{
+	level, err := ascpLevel(levels["ascp_level"])
+	if err != nil {
+		return err
+	}
+	configInfo := map[string]any{
+		"address":       t.serverAddress,
+		"port":          t.configuredPort,
+		"log_directory": t.daemonFolder,
+		"log_level":     levels["level"],
+		"fasp_runtime": map[string]any{
 			"use_embedded": true,
-			"log": map[string]interface{}{
-				"dir":   tc.daemonFolder,
-				"level": ascpIntLevel,
+			"log": map[string]any{
+				"dir":   t.daemonFolder,
+				"level": level,
 			},
 		},
 	}
-	if tc.runtimeDir != "" {
-		configInfo["runtime_dir"] = tc.runtimeDir
+	if t.runtimeDir != "" {
+		configInfo["runtime_dir"] = t.runtimeDir
 	}
-
-	configData, err := json.Marshal(configInfo)
+	data, err := json.Marshal(configInfo)
 	if err != nil {
 		return err
 	}
-
-	return os.WriteFile(confFile, configData, 0644)
+	return os.WriteFile(confFile, data, 0o644)
 }
 
-// StartDaemon starts the daemon, with its configuration, output and logs in a new folder of the log folder.
-func (tc *TransferClient) StartDaemon() error {
+// startDaemon starts the daemon, with its configuration, output and logs in a new folder of the log folder.
+func (t *TransferClient) startDaemon() error {
 	// samples run at the same time do not share files
-	daemonFolder, err := os.MkdirTemp(tc.config.LogFolder, tc.daemonName+".")
-	if err != nil {
+	var err error
+	if t.daemonFolder, err = os.MkdirTemp(t.config.LogFolder, t.daemonName+"."); err != nil {
 		return err
 	}
-	tc.daemonFolder = daemonFolder
-	fileBase := filepath.Join(daemonFolder, tc.daemonName)
+	fileBase := filepath.Join(t.daemonFolder, t.daemonName)
 	confFile := fileBase + ".conf"
 	outFile := fileBase + ".out"
 	errFile := fileBase + ".err"
-	tc.daemonLog = fileBase + ".log"
-	if tc.serverPort == 0 {
+	t.daemonLog = fileBase + ".log"
+	if t.configuredPort == 0 {
 		// the daemon writes its port file in this folder: of this daemon only, readable only by the user
-		tc.runtimeDir = filepath.Join(daemonFolder, "run")
-		if err := os.Mkdir(tc.runtimeDir, 0700); err != nil {
+		t.runtimeDir = filepath.Join(t.daemonFolder, "run")
+		if err := os.Mkdir(t.runtimeDir, 0o700); err != nil {
 			return err
 		}
 	}
-	cmd := exec.Command(
-		tc.config.GetPath("sdk_daemon"),
-		"--config", confFile,
-	)
-
-	if err := tc.CreateConfigFile(confFile); err != nil {
-		return err
-	}
-
-	LogDump("Daemon command", cmd.String())
+	process := exec.Command(t.daemonPath, "--config", confFile)
+	LogDump("Daemon command", strings.Join(process.Args, " "))
 	LogDump("Daemon out", outFile)
 	LogDump("Daemon err", errFile)
-	LogDump("Daemon log", tc.daemonLog)
-	LogDump("Ascp log", filepath.Join(daemonFolder, ASCP_LOG_FILE))
-	tc.config.Log.Info("Starting daemon")
-
-	// Redirect daemon output to files
-	stdout := tc.openFile(outFile)
-	stderr := tc.openFile(errFile)
-	cmd.Stdout = stdout
-	cmd.Stderr = stderr
-
-	err = cmd.Start()
+	LogDump("Daemon log", t.daemonLog)
+	LogDump("Ascp log", filepath.Join(t.daemonFolder, ascpLogFile))
+	if err := t.createConfigFile(confFile); err != nil {
+		return err
+	}
+	slog.Info("Starting daemon")
 	// the child process has its own copy of the file descriptors
-	stdout.Close()
-	stderr.Close()
+	out, err := os.Create(outFile)
 	if err != nil {
+		return err
+	}
+	defer out.Close()
+	errOut, err := os.Create(errFile)
+	if err != nil {
+		return err
+	}
+	defer errOut.Close()
+	process.Stdout = out
+	process.Stderr = errOut
+	if err := process.Start(); err != nil {
 		return fmt.Errorf("Failed to start daemon: %w", err)
 	}
-
-	tc.transferDaemonProc = cmd
-	tc.daemonExited = make(chan error, 1)
-	go func() { tc.daemonExited <- cmd.Wait() }()
-
-	return tc.waitDaemonListening()
+	exited := make(chan struct{})
+	go func() {
+		// the exit code is in `ProcessState`
+		_ = process.Wait()
+		close(exited)
+	}()
+	t.daemonProcess = process
+	t.daemonExited = exited
+	return t.waitDaemonListening()
 }
 
 // waitDaemonListening waits for the daemon to listen, and gets the port if dynamically allocated (port 0).
+//
 // With port 0, the daemon writes its port in a file of its `runtime_dir` once it listens.
 // This requires transferd 1.1.7 or later.
-func (tc *TransferClient) waitDaemonListening() error {
-	deadline := time.Now().Add(STARTUP_TIMEOUT)
+func (t *TransferClient) waitDaemonListening() error {
+	// fixed port: readiness is checked on connection
+	if t.configuredPort != 0 {
+		return nil
+	}
+	deadline := time.Now().Add(startupTimeout)
 	for {
-		if err := tc.checkDaemonRunning(); err != nil {
+		if err := t.checkDaemonRunning(); err != nil {
 			return err
 		}
-		// fixed port: readiness is checked on connection
-		if tc.serverPort != 0 {
-			return nil
-		}
-		port, err := readPortFile(tc.runtimeDir)
+		port, err := readPortFile(t.runtimeDir)
 		if err != nil {
 			return err
 		}
 		if port != 0 {
-			tc.serverPort = port
+			t.serverPort = port
 			return nil
 		}
 		if time.Now().After(deadline) {
-			return fmt.Errorf("Port file not found in %s: transferd 1.1.7 or later is required", tc.runtimeDir)
+			return fmt.Errorf("Port file not found in %s: transferd 1.1.7 or later is required", t.runtimeDir)
 		}
-		time.Sleep(200 * time.Millisecond)
+		time.Sleep(pollInterval)
 	}
 }
 
-// checkDaemonRunning checks that the daemon is running.
-//
-// Returns: an error if the daemon has exited
-func (tc *TransferClient) checkDaemonRunning() error {
+// checkDaemonRunning returns an error if the daemon exited.
+func (t *TransferClient) checkDaemonRunning() error {
 	select {
-	case <-tc.daemonExited:
-		exitCode := tc.transferDaemonProc.ProcessState.ExitCode()
-		tc.transferDaemonProc = nil
-		return fmt.Errorf("Daemon exited with code %d, see log: %s", exitCode, tc.daemonLog)
+	case <-t.daemonExited:
+		exitCode := t.daemonProcess.ProcessState.ExitCode()
+		t.daemonProcess = nil
+		return fmt.Errorf("Daemon exited with code %d, see log: %s", exitCode, t.daemonLog)
 	default:
 		return nil
 	}
 }
 
+// connectToDaemon connects to the daemon, and checks that it answers.
+func (t *TransferClient) connectToDaemon() error {
+	channelAddress := net.JoinHostPort(t.serverAddress, strconv.Itoa(t.serverPort))
+	var err error
+	t.channel, err = grpc.NewClient(channelAddress, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		return fmt.Errorf("Failed to connect to daemon: %s: %w", channelAddress, err)
+	}
+	service := transferd.NewTransferServiceClient(t.channel)
+	ctx, cancel := context.WithTimeout(context.Background(), connectTimeout)
+	defer cancel()
+	_, err = service.GetInfo(ctx, &transferd.InstanceInfoRequest{}, grpc.WaitForReady(true))
+	// with a fixed port, another daemon may already use the port: then ours exited
+	if err := t.checkDaemonRunning(); err != nil {
+		return err
+	}
+	if err != nil {
+		return fmt.Errorf("Failed to connect to daemon: %s", channelAddress)
+	}
+	t.transferService = service
+	slog.Info(fmt.Sprintf("Connected to daemon: %s", channelAddress))
+	return nil
+}
+
+// Startup starts the daemon and connects to it, if not already done.
+func (t *TransferClient) Startup() error {
+	if t.transferService != nil {
+		return nil
+	}
+	err := t.startDaemon()
+	if err == nil {
+		err = t.connectToDaemon()
+	}
+	if err != nil {
+		// do not leave the daemon running
+		t.Shutdown()
+	}
+	return err
+}
+
+// Shutdown stops the daemon, if it was started, and deletes its `runtime_dir`.
+//
+// A killed daemon does not delete its port file.
+func (t *TransferClient) Shutdown() {
+	t.transferService = nil
+	if t.channel != nil {
+		t.channel.Close()
+		t.channel = nil
+	}
+	if t.daemonProcess != nil {
+		slog.Info("Stopping daemon")
+		stopProcess(t.daemonProcess.Process, t.daemonExited)
+		t.daemonProcess = nil
+	}
+	if t.runtimeDir != "" {
+		os.RemoveAll(t.runtimeDir)
+		t.runtimeDir = ""
+	}
+}
+
+// StartTransferAndWait starts the daemon if needed, starts a transfer, and waits for its end.
+//
+// Parameters:
+//   - transferSpec: transfer spec
+func (t *TransferClient) StartTransferAndWait(transferSpec map[string]any) error {
+	if err := t.Startup(); err != nil {
+		return err
+	}
+	LogDump("Transfer spec", transferSpec)
+	transferSpecJSON, err := json.Marshal(transferSpec)
+	if err != nil {
+		return err
+	}
+	// stop monitoring, if the stream is still open
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	// start the transfer: the daemon sends an event on each change, until the end of the transfer
+	events, err := t.transferService.StartTransferWithMonitor(ctx, &transferd.TransferRequest{
+		TransferType: transferd.TransferType_FILE_REGULAR,
+		Config:       &transferd.TransferConfig{},
+		TransferSpec: string(transferSpecJSON),
+	})
+	if err != nil {
+		return fmt.Errorf("Transfer monitoring failed: %s", status.Convert(err).Message())
+	}
+	for {
+		event, err := events.Recv()
+		if errors.Is(err, io.EOF) {
+			return errors.New("Transfer monitoring ended before transfer completion")
+		}
+		if err != nil {
+			return fmt.Errorf("Transfer monitoring failed: %s", status.Convert(err).Message())
+		}
+		logStatus(event.GetStatus(), event.GetTransferInfo().GetAverageRateKbps())
+		if err := checkStatus(event); err != nil {
+			return err
+		}
+		if event.GetStatus() == transferd.TransferStatus_COMPLETED {
+			return nil
+		}
+	}
+}
+
+// checkStatus returns an error if the transfer status is failed, canceled or unknown.
+//
+// Parameters:
+//   - event: event of the transfer
+func checkStatus(event *transferd.TransferResponse) error {
+	switch event.GetStatus() {
+	case transferd.TransferStatus_FAILED, transferd.TransferStatus_CANCELED:
+		return fmt.Errorf("Transfer failed: %s", errorDescription(event))
+	case transferd.TransferStatus_UNKNOWN_STATUS:
+		return fmt.Errorf("Transfer status unknown: %s", errorDescription(event))
+	default:
+		return nil
+	}
+}
+
+// stopProcess stops the daemon: sends SIGINT, and kills it if it does not stop in time.
+//
+// transferd stops cleanly on SIGINT (not on SIGTERM).
+// Windows has no SIGINT for child processes: the process is terminated.
+//
+// Parameters:
+//   - process: daemon process
+//   - exited: channel closed when the daemon exits
+func stopProcess(process *os.Process, exited <-chan struct{}) {
+	if runtime.GOOS == "windows" {
+		_ = process.Kill()
+	} else {
+		_ = process.Signal(os.Interrupt)
+	}
+	select {
+	case <-exited:
+	case <-time.After(shutdownTimeout):
+		slog.Warn("Daemon did not stop, killing it")
+		_ = process.Kill()
+		<-exited
+	}
+}
+
+// logStatus logs the transfer status, and the rate when running.
+//
+// Parameters:
+//   - transferStatus: transfer status
+//   - averageRateKbps: average rate in kilobits per second
+func logStatus(transferStatus transferd.TransferStatus, averageRateKbps int64) {
+	rate := ""
+	if transferStatus == transferd.TransferStatus_RUNNING {
+		rate = fmt.Sprintf(" %.1f Mbps", float64(averageRateKbps)/1000)
+	}
+	slog.Info(fmt.Sprintf("Transfer: %s%s", transferStatus, rate))
+}
+
+// errorDescription gets the first non-empty error description in an event.
+//
+// `error` is empty on session errors: the cause is in session or transfer information.
+//
+// Parameters:
+//   - event: event of the transfer
+//
+// Returns: error description, or `unknown error`
+func errorDescription(event *transferd.TransferResponse) string {
+	for _, text := range []string{
+		event.GetError().GetDescription(),
+		event.GetSessionInfo().GetErrorDesc(),
+		event.GetTransferInfo().GetErrorDescription(),
+	} {
+		if text = strings.TrimSpace(text); text != "" {
+			return text
+		}
+	}
+	return "unknown error"
+}
+
+// TransferSpecFromSetup gets the transfer spec from the response of the Node API (`upload_setup`),
+// and returns an error if there is none.
+//
+// The Node API may return an error in the response data, or an empty object, instead of an HTTP error.
+//
+// Parameters:
+//   - response: response data, for a single transfer request
+//
+// Returns: transfer spec
+func TransferSpecFromSetup(response SetupResponse) (map[string]any, error) {
+	setupError := response.Error
+	var transferSpec map[string]any
+	if len(response.TransferSpecs) != 0 {
+		result := response.TransferSpecs[0]
+		transferSpec = result.TransferSpec
+		if setupError == nil {
+			setupError = result.Error
+		}
+	}
+	if setupError != nil {
+		return nil, fmt.Errorf("Node API error: %s", setupError.UserMessage)
+	}
+	if transferSpec == nil {
+		return nil, errors.New("No transfer spec in Node API response")
+	}
+	return transferSpec, nil
+}
+
 // readPortFile reads the port of the daemon in its port file `transferd.<port>.optport`, in its `runtime_dir`.
+//
 // The daemon creates the file, then writes the port: an empty file is not ready yet.
 //
 // Parameters:
@@ -228,9 +470,9 @@ func readPortFile(runtimeDir string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	var portFiles []string
+	portFiles := []string{}
 	for _, entry := range entries {
-		if strings.HasSuffix(entry.Name(), PORT_FILE_EXTENSION) {
+		if strings.HasSuffix(entry.Name(), portFileExtension) {
 			portFiles = append(portFiles, filepath.Join(runtimeDir, entry.Name()))
 		}
 	}
@@ -247,198 +489,22 @@ func readPortFile(runtimeDir string) (int, error) {
 	if len(content) == 0 {
 		return 0, nil
 	}
-	if !regexp.MustCompile(`^[0-9]+$`).Match(content) {
+	if !portRegex.Match(content) {
 		return 0, fmt.Errorf("No port in file %s", portFiles[0])
 	}
 	return strconv.Atoi(string(content))
 }
 
-// ConnectToDaemon connects to the daemon.
-func (tc *TransferClient) ConnectToDaemon() error {
-	address := fmt.Sprintf("%s:%d", tc.serverAddress, tc.serverPort)
-	channel, err := grpc.NewClient(address, grpc.WithTransportCredentials(insecure.NewCredentials()))
-	if err != nil {
-		return fmt.Errorf("Failed to connect to daemon: %s", address)
-	}
-
-	transferService := pb.NewTransferServiceClient(channel)
-	// the channel connects on first call: check that the daemon answers (wait until it listens)
-	ctx, cancel := context.WithTimeout(context.Background(), CONNECT_TIMEOUT)
-	defer cancel()
-	if _, err := transferService.GetInfo(ctx, &pb.InstanceInfoRequest{}, grpc.WaitForReady(true)); err != nil {
-		channel.Close()
-		if exitErr := tc.checkDaemonRunning(); exitErr != nil {
-			return exitErr
-		}
-		return fmt.Errorf("Failed to connect to daemon: %s", address)
-	}
-
-	tc.channel = channel
-	tc.transferService = transferService
-	tc.config.Log.Infof("Connected to daemon: %s", address)
-	return nil
-}
-
-// Startup starts the daemon and connects to it, if not already done.
-func (tc *TransferClient) Startup() error {
-	if tc.transferService == nil {
-		if err := tc.StartDaemon(); err != nil {
-			return err
-		}
-		if err := tc.ConnectToDaemon(); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// Shutdown stops the daemon, if it was started: sends SIGINT, and kills it if it does not stop in time.
-// Then deletes its `runtime_dir`: a killed daemon does not delete its port file.
-// transferd stops cleanly on SIGINT (not on SIGTERM).
-// Windows has no SIGINT for child processes: the process is terminated.
-func (tc *TransferClient) Shutdown() error {
-	tc.transferService = nil
-	if tc.channel != nil {
-		tc.channel.Close()
-		tc.channel = nil
-	}
-	// once the daemon is stopped
-	defer func() {
-		if tc.runtimeDir != "" {
-			os.RemoveAll(tc.runtimeDir)
-			tc.runtimeDir = ""
-		}
-	}()
-	if tc.transferDaemonProc == nil {
-		return nil
-	}
-	tc.config.Log.Info("Stopping daemon")
-	// transferd stops cleanly on SIGINT (not on SIGTERM); not supported on Windows: kill
-	if err := tc.transferDaemonProc.Process.Signal(os.Interrupt); err != nil && !errors.Is(err, os.ErrProcessDone) {
-		tc.transferDaemonProc.Process.Kill()
-	}
-	select {
-	case <-tc.daemonExited:
-	case <-time.After(SHUTDOWN_TIMEOUT):
-		tc.config.Log.Warn("Daemon did not stop, killing it")
-		if err := tc.transferDaemonProc.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
-			return err
-		}
-		<-tc.daemonExited
-	}
-	tc.transferDaemonProc = nil
-	return nil
-}
-
-// StartTransferAndWait starts the daemon if needed, starts a transfer, and waits for its end.
+// ascpLevel converts the log level of ascp from name to number.
 //
 // Parameters:
-//   - transferSpec: transfer spec
-func (tc *TransferClient) StartTransferAndWait(transferSpec map[string]interface{}) error {
-	if err := tc.Startup(); err != nil {
-		return err
-	}
-
-	tsJSON, err := json.Marshal(transferSpec)
-	if err != nil {
-		return fmt.Errorf("Failed to marshal transfer spec: %w", err)
-	}
-
-	LogDump("Transfer spec", string(tsJSON))
-
-	req := &pb.TransferRequest{
-		TransferType: pb.TransferType_FILE_REGULAR,
-		Config:       &pb.TransferConfig{},
-		TransferSpec: string(tsJSON),
-	}
-
-	// on return, stop monitoring, if the stream is still open
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	// start the transfer: the daemon sends an event on each change, until the end of the transfer
-	events, err := tc.transferService.StartTransferWithMonitor(ctx, req)
-	if err != nil {
-		return fmt.Errorf("Failed to start transfer: %w", err)
-	}
-
-	for {
-		event, err := events.Recv()
-		if err == io.EOF {
-			return errors.New("Transfer monitoring ended before transfer completion")
-		}
-		if err != nil {
-			return fmt.Errorf("Transfer monitoring failed: %w", err)
-		}
-
-		tc.logStatus(event.Status, event.GetTransferInfo().GetAverageRateKbps())
-
-		// `error` is empty on session errors: the cause is in session or transfer information
-		description := errorDescription(event.GetError().GetDescription(), event.GetSessionInfo().GetErrorDesc(), event.GetTransferInfo().GetErrorDescription())
-		if err := tc.throwOnError(event.Status, description); err != nil {
-			return err
-		}
-
-		if event.Status == pb.TransferStatus_COMPLETED {
-			return nil
-		}
-	}
-}
-
-// throwOnError returns an error if the transfer status is failed, canceled or unknown.
+//   - level: `info`, `debug` or `trace`
 //
-// Parameters:
-//   - status: transfer status
-//   - description: error description
-func (tc *TransferClient) throwOnError(status pb.TransferStatus, description string) error {
-	switch status {
-	case pb.TransferStatus_FAILED, pb.TransferStatus_CANCELED:
-		return fmt.Errorf("Transfer failed: %s", description)
-	case pb.TransferStatus_UNKNOWN_STATUS:
-		return fmt.Errorf("Transfer status unknown: %s", description)
-	default:
-		return nil
+// Returns: 0, 1 or 2
+func ascpLevel(level string) (int, error) {
+	number, found := ascpLevels[level]
+	if !found {
+		return 0, fmt.Errorf("Invalid ascp level: %s", level)
 	}
-}
-
-// logStatus logs the transfer status, and the rate when running.
-//
-// Parameters:
-//   - status: transfer status
-//   - averageRateKbps: average rate in kilobits per second
-func (tc *TransferClient) logStatus(status pb.TransferStatus, averageRateKbps int64) {
-	if status == pb.TransferStatus_RUNNING {
-		tc.config.Log.Infof("Transfer: %s %.1f Mbps", status, float64(averageRateKbps)/1000)
-	} else {
-		tc.config.Log.Infof("Transfer: %s", status)
-	}
-}
-
-// errorDescription gets the first non-empty error description.
-//
-// Parameters:
-//   - texts: error descriptions
-//
-// Returns: error description, or `unknown error`
-func errorDescription(texts ...string) string {
-	for _, text := range texts {
-		if text = strings.TrimSpace(text); text != "" {
-			return text
-		}
-	}
-	return "unknown error"
-}
-
-// openFile creates a file for the output of the daemon.
-//
-// Parameters:
-//   - filename: path of the file
-//
-// Returns: opened file
-func (tc *TransferClient) openFile(filename string) *os.File {
-	file, err := os.OpenFile(filename, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
-	if err != nil {
-		tc.config.Log.Fatalf("Failed to open file: %s: %s", filename, err)
-	}
-	return file
+	return number, nil
 }

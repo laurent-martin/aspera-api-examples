@@ -1,46 +1,49 @@
 DIR_TOP=$(realpath ../..)/
-TEST_CASES=minimal server server_cmd faspex5
+TEST_CASES=minimal server server_v2 server_cmd node node_v2 shares faspex5 faspex5_remote aoc
 include $(DIR_TOP)common.mak
 # location of sample code
-EXAMPLES_DIR=src/examples/
-BUILD_DIR=./build/
-# folder of generated grpc source code
+SRC=src/
+EXAMPLES=$(SRC)examples/
+UTILS=$(SRC)utils/
+# compiled samples
+BUILD_DIR=build/
+SAMPLES=$(addprefix $(BUILD_DIR),$(TEST_CASES))
+# plugins of protoc, with the version of go.mod
+GO_TOOLS_DIR=$(BUILD_DIR)tools/
+# folder of the gRPC stub code
 GO_GRPC_GEN_DIR=$(BUILD_DIR)grpc_aspera/
-# python grpc source code files, generated from proto file, also present in SDK
-GO_GRPC_SDK_SRCS=transferd.pb.go transferd_grpc.pb.go
-# location of pre-generated protobuf/grpc sources provided in SDK
+GO_GRPC_SRCS=$(addprefix $(GO_GRPC_GEN_DIR),transferd.pb.go transferd_grpc.pb.go)
+# stub code provided in the SDK
 GO_GRPC_SDK_DIR=$(SDK_DIR_EXAMPLES)go/
-# comment out this file to use generated grpc source code from SDK
+# comment out this line to use the stub code provided in the SDK, instead of generating it
 GO_GRPC_SDK_DIR=
-# python grpc source code files used by sample code with full path
-GO_FILES_GRPC = $(foreach item,$(GO_GRPC_SDK_SRCS),$(GO_GRPC_GEN_DIR)$(item))
-# Execute all samples
-$(BUILD_DIR).exists:
-	@mkdir -p $(BUILD_DIR)
-	@touch $@
+# Run all samples
 all:: $(TEST_FLAGS)
-# all samples in the examples folder, including those not in TEST_CASES
-ALL_SAMPLES=$(basename $(notdir $(wildcard $(EXAMPLES_DIR)*.go)))
-build:: $(GO_FILES_GRPC) $(foreach item,$(ALL_SAMPLES),$(BUILD_DIR)$(item))
-export SDK_FILE_PROTO
-$(BUILD_DIR)%: $(BUILD_DIR).exists $(EXAMPLES_DIR)%.go $(shell find src/utils -name "*.go")
-	go build -o $@ $(EXAMPLES_DIR)$(notdir $@).go
-# Build and Execute one sample
-$(DIR_TESTED_FLAG)%: $(FILES_RUNTIME) $(GBL_FILE_SAMPLE) $(GO_FILES_GRPC) $(BUILD_DIR)%
-	@echo "== Test: $(notdir $@) ==========================="
-	$(BUILD_DIR)$(notdir $@) $(GBL_FILE_SAMPLE)
-	@sleep 2
-	@mkdir -p $(DIR_TESTED_FLAG)
-	@touch $@
-clean::
-clobber::
-	rm -fr $(BUILD_DIR)
+# Run one sample
+$(DIR_TESTED_FLAG)%: $(BUILD_DIR)% $(GBL_FILE_SAMPLE) $(FILES_RUNTIME)
+	$(SAMPLE_BEGIN)
+	$< $(GBL_FILE_SAMPLE)
+	$(SAMPLE_END)
+build:: $(SAMPLES)
+$(SAMPLES): $(BUILD_DIR)%: $(EXAMPLES)%.go $(wildcard $(UTILS)*.go) $(GO_GRPC_SRCS) go.mod
+	go build -o $@ $<
+test:: $(GO_GRPC_SRCS)
+	DIR_TOP=$(DIR_TEST_DATA) go test -count=1 ./$(UTILS)
+# each sample is a program: check them one by one
+lint:: $(GO_GRPC_SRCS)
+	test -z "$$(gofmt -l $(SRC) | tee /dev/stderr)"
+	set -e; for code in ./$(UTILS) $(wildcard $(EXAMPLES)*.go); do go vet $$code; go tool staticcheck $$code; done
+format::
+	gofmt -w $(SRC)
 ifeq ($(GO_GRPC_SDK_DIR),)
-# generate grpc source code from proto file
-$(GO_FILES_GRPC): $(BUILD_DIR).exists $(SDK_FILE_PROTO)
-	@printf "\e[5mGenerating stub code from $(SDK_FILE_PROTO)\e[0m\n"
-	mkdir -p $(GO_GRPC_GEN_DIR)
-	PATH="$$PATH:$$(go env GOPATH)/bin" protoc \
+# generate the stub code: https://grpc.io/docs/languages/go/quickstart/
+$(GO_GRPC_SRCS): $(SDK_FILE_PROTO) go.mod
+	@echo "Generating stub code from $(SDK_FILE_PROTO)"
+	mkdir -p $(GO_GRPC_GEN_DIR) $(GO_TOOLS_DIR)
+	go build -o $(GO_TOOLS_DIR) \
+	  google.golang.org/protobuf/cmd/protoc-gen-go \
+	  google.golang.org/grpc/cmd/protoc-gen-go-grpc
+	PATH="$(CURDIR)/$(GO_TOOLS_DIR):$$PATH" protoc \
 	  --go_out=$(GO_GRPC_GEN_DIR) \
 	  --go_opt=paths=source_relative \
 	  --go-grpc_out=$(GO_GRPC_GEN_DIR) \
@@ -48,9 +51,13 @@ $(GO_FILES_GRPC): $(BUILD_DIR).exists $(SDK_FILE_PROTO)
 	  --proto_path=$(dir $(SDK_FILE_PROTO)) \
 	  $(SDK_FILE_PROTO)
 else
-# copy grpc source code from SDK
-$(GO_FILES_GRPC): $(BUILD_DIR).exists $(FILES_RUNTIME)
-	@printf "\e[5mCopying stub code from pre-compiled proto file in SDK\e[0m\n"
+# copy the stub code from the SDK
+$(GO_GRPC_SRCS): $(SDK_FILE_PROTO)
+	@echo "Copying stub code from $(GO_GRPC_SDK_DIR)"
 	mkdir -p $(GO_GRPC_GEN_DIR)
-	cp $(foreach item,$(GO_GRPC_SDK_SRCS),$(GO_GRPC_SDK_DIR)$(item)) $(GO_GRPC_GEN_DIR)
+	cp $(addprefix $(GO_GRPC_SDK_DIR),$(notdir $(GO_GRPC_SRCS))) $(GO_GRPC_GEN_DIR)
 endif
+clean::
+	rm -f $(SAMPLES)
+clobber::
+	rm -fr $(BUILD_DIR)

@@ -1,54 +1,68 @@
+// HSTS: upload files with SSH credentials, and a transfer spec V1.
+
 package main
 
 import (
-	"aspera_examples/src/utils"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/url"
+	"os"
+
+	"aspera_examples/src/utils"
 )
 
-// main runs the sample, and exits on error.
-func main() {
-	if err := run(); err != nil {
-		log.Fatal(err)
-	}
-}
+// port of SSH on an HSTS, if not specified in the URL
+const sshDefaultPort = 33001
 
-// run runs the sample.
-// Errors are returned to main, so that deferred calls are executed before exit.
+// run runs the sample: errors are returned to main, so that deferred functions are executed before exit.
 func run() error {
 	config, err := utils.NewConfiguration()
 	if err != nil {
 		return err
 	}
-	transferClient := utils.NewTransferClient(config)
-	defer transferClient.Shutdown()
-
-	serverURL := config.ParamStr("server", "url")
-	serverURI, err := url.Parse(serverURL)
-	if err != nil || serverURI.Scheme != "ssh" {
-		return fmt.Errorf("Expecting SSH URL: %s", serverURL)
-	}
-	transferSpec := map[string]interface{}{
-		"title":       "test with transfer spec V2",
-		"remote_host": serverURI.Hostname(),
-		"session_initiation": map[string]interface{}{
-			"ssh": map[string]interface{}{
-				"ssh_port":        utils.GetPortOrDefault(serverURI, 33001),
-				"remote_user":     config.ParamStr("server", "username"),
-				"remote_password": config.ParamStr("server", "password"),
-			},
-		},
-		"direction": "send",
-		"assets": map[string]interface{}{
-			"destination_root": config.ParamStr("server", "folder_upload"),
-			"paths":            []map[string]string{}, // To be filled later
-		},
-	}
-	if err := config.AddSources(transferSpec, "assets.paths"); err != nil {
+	transferClient, err := utils.NewTransferClient(config)
+	if err != nil {
 		return err
 	}
-	// Start the transfer and wait
-	config.Log.Info("Uploading files")
-	return transferClient.StartTransferAndWait(transferSpec)
+	defer transferClient.Shutdown()
+
+	server, err := config.Params("server", "url", "username", "password", "folder_upload")
+	if err != nil {
+		return err
+	}
+	serverURL, err := url.Parse(server["url"])
+	if err != nil {
+		return err
+	}
+	if serverURL.Scheme != "ssh" {
+		return fmt.Errorf("Expecting SSH URL: %s", serverURL)
+	}
+	sshPort, err := utils.URLPort(serverURL, sshDefaultPort)
+	if err != nil {
+		return err
+	}
+
+	// `direction` is relative to the client: `send` is an upload, `receive` is a download
+	tSpec := map[string]any{
+		"direction":        "send",
+		"remote_host":      serverURL.Hostname(),
+		"ssh_port":         sshPort,
+		"remote_user":      server["username"],
+		"remote_password":  server["password"],
+		"destination_root": server["folder_upload"],
+	}
+	if err := config.AddSources(tSpec, "paths"); err != nil {
+		return err
+	}
+
+	slog.Info("Uploading files")
+	return transferClient.StartTransferAndWait(tSpec)
+}
+
+// main runs the sample, and exits with code 1 on error.
+func main() {
+	if err := run(); err != nil {
+		slog.Error(err.Error())
+		os.Exit(1)
+	}
 }

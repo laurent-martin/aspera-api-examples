@@ -1,50 +1,60 @@
-// Simplified REST API call class
+// Simple REST client.
+
 package utils
 
 import (
 	"bytes"
+	"crypto/rand"
 	"crypto/tls"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
-	"github.com/google/uuid"
 )
 
 const (
-	JWT_CLIENT_SERVER_OFFSET_SEC = 60
-	JWT_VALIDITY_SEC             = 600
-	MIME_JSON                    = "application/json"
-	MIME_WWW                     = "application/x-www-form-urlencoded"
+	// go back in time, to accept a clock difference between client and server
+	jwtClientServerOffsetSec = 60
+	// validity of the JWT
+	jwtValiditySec = 600
+	mimeJSON       = "application/json"
+	mimeForm       = "application/x-www-form-urlencoded"
+	grantTypeJWT   = "urn:ietf:params:oauth:grant-type:jwt-bearer"
+	// max wait time for a response of the server
+	httpTimeout = 60 * time.Second
 )
+
+// mandatory keys for bearer authentication
+var authDataKeys = []string{"token_url", "key_pem_path", "client_id", "client_secret", "iss", "aud", "sub"}
 
 // Rest is a simple REST client, with Basic or OAuth 2 JWT Bearer authentication.
 type Rest struct {
-	BaseURL  string
-	Verify   bool
-	Headers  map[string]string
-	AuthData map[string]string
+	baseURL  string
+	authData map[string]string
+	headers  map[string]string
+	client   *http.Client
 }
 
 // NewRest creates a REST client.
 //
 // Parameters:
-//   - url: base URL of the API
+//   - baseURL: base URL of the API
 //
 // Returns: REST client
-func NewRest(url string) *Rest {
+func NewRest(baseURL string) *Rest {
 	return &Rest{
-		BaseURL:  url,
-		Verify:   true,
-		Headers:  map[string]string{},
-		AuthData: map[string]string{},
+		baseURL: baseURL,
+		headers: map[string]string{"Accept": mimeJSON},
+		client:  &http.Client{Timeout: httpTimeout},
 	}
 }
 
@@ -53,38 +63,45 @@ func NewRest(url string) *Rest {
 // Parameters:
 //   - verify: false for development servers with a self-signed certificate
 func (r *Rest) SetVerify(verify bool) {
-	r.Verify = verify
+	// the default transport has the proxy of the environment
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.TLSClientConfig = &tls.Config{InsecureSkipVerify: !verify}
+	r.client.Transport = transport
 }
 
-// SetHeaders adds headers to all subsequent requests.
+// AddHeaders adds headers to all subsequent requests.
 //
 // Parameters:
 //   - headers: header names and values
-func (r *Rest) SetHeaders(headers map[string]string) {
-	for k, v := range headers {
-		r.Headers[k] = v
+func (r *Rest) AddHeaders(headers map[string]string) {
+	maps.Copy(r.headers, headers)
+}
+
+// SetAuthBasic uses Basic authentication.
+//
+// Parameters:
+//   - username: user name
+//   - password: password
+func (r *Rest) SetAuthBasic(username, password string) {
+	r.headers["Authorization"] = BasicAuthorization(username, password)
+}
+
+// SetAuthBearer uses OAuth 2 Bearer authentication, with a JWT signed with a private key.
+//
+// Parameters:
+//   - authData: `token_url`, `key_pem_path`, `client_id`, `client_secret`, `iss`, `aud`, `sub` (and `org`)
+func (r *Rest) SetAuthBearer(authData map[string]string) error {
+	missingKeys := []string{}
+	for _, key := range authDataKeys {
+		if authData[key] == "" {
+			missingKeys = append(missingKeys, key)
+		}
 	}
-}
-
-// SetBasic uses Basic authentication.
-//
-// Parameters:
-//   - user: user name
-//   - pass: password
-func (r *Rest) SetBasic(user, pass string) {
-	r.Headers["Authorization"] = "Basic " + basicAuthHeader(user, pass)
-}
-
-// basicAuthHeader creates the credentials of an HTTP Basic Authorization header.
-//
-// Parameters:
-//   - user: user name
-//   - pass: password
-//
-// Returns: credentials in base64
-func basicAuthHeader(user, pass string) string {
-	auth := user + ":" + pass
-	return base64.StdEncoding.EncodeToString([]byte(auth))
+	if len(missingKeys) != 0 {
+		return fmt.Errorf("Missing keys in auth data: %s", strings.Join(missingKeys, ", "))
+	}
+	r.authData = authData
+	return nil
 }
 
 // SetDefaultScope generates a bearer token, and uses it for all subsequent requests.
@@ -95,184 +112,93 @@ func basicAuthHeader(user, pass string) string {
 // Parameters:
 //   - scope: OAuth scope of the token, or empty
 func (r *Rest) SetDefaultScope(scope string) error {
-	bearer, err := r.getBearer(scope)
+	authorization, err := r.BearerAuthorization(scope)
 	if err != nil {
 		return err
 	}
-	r.Headers["Authorization"] = bearer
+	r.headers["Authorization"] = authorization
 	return nil
 }
 
-// SetBearer uses OAuth 2 Bearer authentication, with a JWT signed with a private key.
-//
-// Parameters:
-//   - bearerData: `token_url`, `key_pem_path`, `client_id`, `client_secret`, `iss`, `aud`, `sub`, and optionally `org`
-func (r *Rest) SetBearer(bearerData map[string]string) {
-	r.AuthData = bearerData
-}
-
-// getBearer generates a bearer token, with the JWT Bearer grant.
+// BearerAuthorization generates a bearer token, with the JWT Bearer grant.
 //
 // Parameters:
 //   - scope: OAuth scope of the token, or empty
 //
 // Returns: value of the Authorization header: `Bearer <token>`
-func (r *Rest) getBearer(scope string) (string, error) {
-	privateKeyPem, err := os.ReadFile(r.AuthData["key_pem_path"])
+func (r *Rest) BearerAuthorization(scope string) (string, error) {
+	if r.authData == nil {
+		return "", errors.New("Auth data not set")
+	}
+	privateKeyPEM, err := os.ReadFile(r.authData["key_pem_path"])
 	if err != nil {
 		return "", err
 	}
-
-	secondsSinceEpoch := time.Now().Unix()
-
+	privateKey, err := jwt.ParseRSAPrivateKeyFromPEM(privateKeyPEM)
+	if err != nil {
+		return "", err
+	}
+	now := time.Now().Unix()
 	jwtPayload := jwt.MapClaims{
-		"iss": r.AuthData["iss"],
-		"sub": r.AuthData["sub"],
-		"aud": r.AuthData["aud"],
-		"nbf": secondsSinceEpoch - JWT_CLIENT_SERVER_OFFSET_SEC,
-		"exp": secondsSinceEpoch + JWT_VALIDITY_SEC,
-		"iat": secondsSinceEpoch - JWT_CLIENT_SERVER_OFFSET_SEC,
-		"jti": uuid.NewString(),
+		"iss": r.authData["iss"],              // issuer
+		"sub": r.authData["sub"],              // subject
+		"aud": r.authData["aud"],              // audience
+		"iat": now - jwtClientServerOffsetSec, // issued at
+		"nbf": now - jwtClientServerOffsetSec, // not before
+		"exp": now + jwtValiditySec,           // expiration
+		"jti": rand.Text(),                    // unique identifier
 	}
-
-	token := jwt.NewWithClaims(jwt.SigningMethodRS256, jwtPayload)
-	signKey, err := jwt.ParseRSAPrivateKeyFromPEM(privateKeyPem)
+	if r.authData["org"] != "" {
+		jwtPayload["org"] = r.authData["org"]
+	}
+	assertion, err := jwt.NewWithClaims(jwt.SigningMethodRS256, jwtPayload).SignedString(privateKey)
 	if err != nil {
 		return "", err
 	}
-	signedToken, err := token.SignedString(signKey)
-	if err != nil {
-		return "", err
-	}
-
-	data := map[string]string{
-		"client_id":  r.AuthData["client_id"],
-		"grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer",
-		"assertion":  signedToken,
+	tokenParameters := url.Values{
+		"client_id":  {r.authData["client_id"]},
+		"grant_type": {grantTypeJWT},
+		"assertion":  {assertion},
 	}
 	if scope != "" {
-		data["scope"] = scope
+		tokenParameters.Set("scope", scope)
 	}
-	auth_api := NewRest(r.AuthData["token_url"])
-	auth_api.SetVerify(r.Verify)
-	auth_api.SetHeaders(map[string]string{
-		"Content-Type": MIME_WWW,
-	})
-	auth_api.SetBasic(r.AuthData["client_id"], r.AuthData["client_secret"])
-	responseData, err := auth_api.Create("", data)
+	var token struct {
+		AccessToken string `json:"access_token"`
+	}
+	err = r.send(http.MethodPost, r.authData["token_url"], nil, map[string]string{
+		"Accept":        mimeJSON,
+		"Content-Type":  mimeForm,
+		"Authorization": BasicAuthorization(r.authData["client_id"], r.authData["client_secret"]),
+	}, []byte(tokenParameters.Encode()), &token)
 	if err != nil {
 		return "", err
 	}
-	accessToken, ok := responseData["access_token"].(string)
-	if !ok {
+	if token.AccessToken == "" {
 		return "", errors.New("No access_token in token response")
 	}
-	return fmt.Sprintf("Bearer %s", accessToken), nil
+	return "Bearer " + token.AccessToken, nil
 }
 
 // Call calls the API: sends a request, and gets the response data.
-// Request and response bodies are logged.
 //
 // Parameters:
 //   - method: HTTP method
 //   - endpoint: path of the endpoint, relative to the base URL
-//   - body: request data, sent in JSON
-//   - query: query parameters
-//
-// Returns: response data, or nil if the response is empty
-func (r *Rest) Call(
-	method string,
-	endpoint string,
-	body interface{},
-	query map[string]string,
-) (map[string]interface{}, error) {
-	client := &http.Client{
-		Timeout: 10 * time.Second,
-	}
-	if !r.Verify {
-		// for development servers with a self-signed certificate only: do not verify the server certificate
-		transport := http.DefaultTransport.(*http.Transport).Clone()
-		transport.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
-		client.Transport = transport
-	}
-
-	// Marshal the body if body is provided
-	var bodyBytes []byte
-	var err error
+//   - body: request data, sent in JSON, or nil
+//   - query: query parameters, or nil
+//   - response: pointer to the variable that receives the response data (not modified if the response is empty), or nil
+func (r *Rest) Call(method, endpoint string, body any, query map[string]string, response any) error {
+	headers := maps.Clone(r.headers)
+	var data []byte
 	if body != nil {
-		if r.Headers["Content-Type"] == MIME_WWW {
-			values := url.Values{}
-			for key, value := range body.(map[string]string) {
-				values.Set(key, value)
-			}
-			bodyBytes = []byte(values.Encode())
-		} else {
-			bodyBytes, err = json.Marshal(body)
-			if err != nil {
-				return nil, err
-			}
+		var err error
+		if data, err = json.Marshal(body); err != nil {
+			return err
 		}
+		headers["Content-Type"] = mimeJSON
 	}
-
-	fullURL := r.BaseURL
-	if endpoint != "" {
-		fullURL = fmt.Sprintf("%s/%s", fullURL, endpoint)
-	}
-	req, err := http.NewRequest(method, fullURL, bytes.NewBuffer(bodyBytes))
-	if err != nil {
-		return nil, err
-	}
-
-	// Set headers
-	req.Header.Set("Accept", MIME_JSON)
-	if method != http.MethodGet {
-		req.Header.Set("Content-Type", MIME_JSON)
-	}
-	for k, v := range r.Headers {
-		req.Header.Set(k, v)
-	}
-
-	// Add query parameters for GET requests
-	if query != nil && method == http.MethodGet {
-		q := req.URL.Query()
-		for k, v := range query {
-			q.Add(k, v)
-		}
-		req.URL.RawQuery = q.Encode()
-	}
-
-	// Send the request
-	logger.Debugf("HTTP %s %s", method, fullURL)
-	if len(bodyBytes) != 0 {
-		LogDump("Request body", string(bodyBytes))
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-
-	bodyResp, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
-	}
-
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("HTTP %d for %s %s: %s", resp.StatusCode, method, fullURL, bodyResp)
-	}
-
-	// If there's no content to return, avoid trying to parse it
-	if len(bodyResp) == 0 {
-		return nil, nil
-	}
-	LogDump("Response body", string(bodyResp))
-
-	var result map[string]interface{}
-	if err := json.Unmarshal(bodyResp, &result); err != nil {
-		return nil, err
-	}
-
-	return result, nil
+	return r.send(method, r.baseURL+"/"+endpoint, query, headers, data, response)
 }
 
 // Create creates a resource (HTTP POST).
@@ -280,21 +206,20 @@ func (r *Rest) Call(
 // Parameters:
 //   - endpoint: path of the endpoint, relative to the base URL
 //   - data: request data, sent in JSON
-//
-// Returns: response data
-func (r *Rest) Create(endpoint string, data interface{}) (map[string]interface{}, error) {
-	return r.Call(http.MethodPost, endpoint, data, nil)
+//   - query: query parameters, or nil
+//   - response: pointer to the variable that receives the response data (not modified if the response is empty), or nil
+func (r *Rest) Create(endpoint string, data any, query map[string]string, response any) error {
+	return r.Call(http.MethodPost, endpoint, data, query, response)
 }
 
 // Read reads a resource (HTTP GET).
 //
 // Parameters:
 //   - endpoint: path of the endpoint, relative to the base URL
-//   - params: query parameters
-//
-// Returns: response data
-func (r *Rest) Read(endpoint string, params map[string]string) (map[string]interface{}, error) {
-	return r.Call(http.MethodGet, endpoint, nil, params)
+//   - query: query parameters, or nil
+//   - response: pointer to the variable that receives the response data (not modified if the response is empty), or nil
+func (r *Rest) Read(endpoint string, query map[string]string, response any) error {
+	return r.Call(http.MethodGet, endpoint, nil, query, response)
 }
 
 // Update updates a resource (HTTP PUT).
@@ -302,17 +227,64 @@ func (r *Rest) Read(endpoint string, params map[string]string) (map[string]inter
 // Parameters:
 //   - endpoint: path of the endpoint, relative to the base URL
 //   - data: request data, sent in JSON
-func (r *Rest) Update(endpoint string, data interface{}) error {
-	_, err := r.Call(http.MethodPut, endpoint, data, nil)
-	return err
+func (r *Rest) Update(endpoint string, data any) error {
+	return r.Call(http.MethodPut, endpoint, data, nil, nil)
 }
 
 // Delete deletes a resource (HTTP DELETE).
 //
 // Parameters:
 //   - endpoint: path of the endpoint, relative to the base URL
+func (r *Rest) Delete(endpoint string) error {
+	return r.Call(http.MethodDelete, endpoint, nil, nil, nil)
+}
+
+// send sends an HTTP request, logs request and response bodies, and returns an error if the status is not a success.
 //
-// Returns: response data
-func (r *Rest) Delete(endpoint string) (map[string]interface{}, error) {
-	return r.Call(http.MethodDelete, endpoint, nil, nil)
+// Parameters:
+//   - method: HTTP method
+//   - baseURL: URL without query
+//   - query: query parameters, or nil
+//   - headers: header names and values
+//   - body: request body, or nil
+//   - response: pointer to the variable that receives the response data (not modified if the response is empty), or nil
+func (r *Rest) send(
+	method, baseURL string, query, headers map[string]string, body []byte, response any,
+) error {
+	slog.Debug(fmt.Sprintf("HTTP %s %s", method, baseURL))
+	request, err := http.NewRequest(method, baseURL, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	parameters := request.URL.Query()
+	for name, value := range query {
+		parameters.Set(name, value)
+	}
+	request.URL.RawQuery = parameters.Encode()
+	for name, value := range headers {
+		request.Header.Set(name, value)
+	}
+	if len(body) != 0 {
+		LogDump("Request body", string(body))
+	}
+	httpResponse, err := r.client.Do(request)
+	if err != nil {
+		return err
+	}
+	defer httpResponse.Body.Close()
+	data, err := io.ReadAll(httpResponse.Body)
+	if err != nil {
+		return err
+	}
+	if httpResponse.StatusCode < 200 || httpResponse.StatusCode > 299 {
+		return fmt.Errorf("HTTP %d for %s %s: %s", httpResponse.StatusCode, method, baseURL, MaskSecrets(string(data)))
+	}
+	if len(data) == 0 {
+		return nil
+	}
+	LogDump("Response body", string(data))
+	if response == nil {
+		return nil
+	}
+	return json.Unmarshal(data, response)
 }
