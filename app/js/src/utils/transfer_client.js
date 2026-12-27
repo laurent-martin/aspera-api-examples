@@ -1,340 +1,375 @@
-#!/usr/bin/env node
-// laurent.martin.aspera@fr.ibm.com
-// cspell:ignore transferd trapi oneofs Mbps
+/**
+ * Client of the Aspera Transfer Daemon (transferd): start the daemon, start transfers and wait for their end.
+ */
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdir, mkdtemp, open, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { promisify } from 'node:util';
 
-import fs from 'fs';
-import path from 'path';
 import grpc from '@grpc/grpc-js';
 import protoLoader from '@grpc/proto-loader';
-import { spawn } from 'child_process';
-import { logger, logDump } from './configuration.js';
 
-const ASCP_LOG_FILE = "aspera-scp-transfer.log";
+import { logDump, logger } from './configuration.js';
+
+const ASCP_LOG_FILE = 'aspera-scp-transfer.log';
 // default port of transferd if not specified in URL
 const TRANSFERD_DEFAULT_PORT = 55002;
 // max wait time for the daemon to write its port file
-const STARTUP_TIMEOUT_MS = 10000;
+const STARTUP_TIMEOUT_SEC = 10;
 // max wait time for the connection to the daemon
-const CONNECT_TIMEOUT_MS = 5000;
+const CONNECT_TIMEOUT_SEC = 5;
 // max wait time for the daemon to stop gracefully
-const SHUTDOWN_TIMEOUT_MS = 10000;
+const SHUTDOWN_TIMEOUT_SEC = 10;
+// time between two checks of the port file
+const POLL_INTERVAL_SEC = 0.2;
 // extension of the port file, written in `runtime_dir` with port 0: `transferd.<port>.optport`
 const PORT_FILE_EXTENSION = '.optport';
+// log levels of ascp in the configuration of the daemon
+const ASCP_LEVELS = { info: 0, debug: 1, trace: 2 };
+// defaults: fields with the default value are present, e.g. status UNKNOWN_STATUS
+const PROTO_OPTIONS = { keepCase: true, enums: String, longs: Number, defaults: true };
 
 /**
  * Client of the Aspera Transfer Daemon (transferd): start the daemon, start transfers and wait for their end.
- *
- * Methods return promises: errors are raised as rejections.
  */
 export class TransferClient {
-	/**
-	 * Create a transfer client.
-	 * @param {import('./configuration.js').Configuration} config configuration of the samples
-	 */
-	constructor(config) {
-		this.config = config;
-		const SDK_URL = new URL(this.config.getParam('trsdk', 'url'));
-		this.serverAddress = SDK_URL.hostname;
-		this.serverPort = SDK_URL.port === '' ? TRANSFERD_DEFAULT_PORT : parseInt(SDK_URL.port, 10);
-		this.transferDaemonProcess = null;
-		// resolved when the daemon process has exited
-		this.daemonExited = null;
-		// error when the daemon exited unexpectedly
-		this.daemonError = null;
-		// true when daemon exit is expected
-		this.stopping = false;
-		// called with an error if the daemon exits during a transfer
-		this.abortTransfer = null;
-		this.transferService = null;
-		this.daemonName = path.basename(config.getPath("sdk_daemon"));
-		// folder of the configuration, output and logs of the daemon: a new one for each start
-		this.daemonFolder = null;
-		this.daemonLog = null;
-		// `runtime_dir` of the daemon, where it writes its port file: only with port 0
-		this.runtimeDir = null;
-	}
+    #config;
+    #serverAddress;
+    #configuredPort;
+    #serverPort;
+    #daemonProcess = null;
+    #transferService = null;
+    #daemonName;
+    // folder of the configuration, output and logs of the daemon: a new one for each start
+    #daemonFolder = null;
+    #daemonLog = null;
+    // `runtime_dir` of the daemon, where it writes its port file: only with port 0
+    #runtimeDir = null;
 
-	/**
-	 * Start the daemon and connect to it, if not already done.
-	 * On failure, the daemon is stopped.
-	 * @returns {Promise<void>}
-	 */
-	async startup() {
-		if (this.transferService) return;
-		try {
-			await this.startDaemon();
-			await this.connectToDaemon();
-		} catch (error) {
-			// do not leave the daemon running
-			await this.shutdown();
-			throw error;
-		}
-	}
+    /**
+     * Create a transfer client.
+     * @param {import('./configuration.js').Configuration} config configuration of the samples
+     */
+    constructor(config) {
+        this.#config = config;
+        const daemonUrl = new URL(config.param('trsdk', 'url'));
+        this.#serverAddress = daemonUrl.hostname;
+        // port 0: the daemon chooses a free port
+        this.#configuredPort = daemonUrl.port === '' ? TRANSFERD_DEFAULT_PORT : Number(daemonUrl.port);
+        this.#serverPort = this.#configuredPort;
+        this.#daemonName = path.basename(config.getPath('sdk_daemon'));
+    }
 
-	/**
-	 * Start the daemon, with its configuration, output and logs in a new folder of the log folder.
-	 * @returns {Promise<void>}
-	 */
-	async startDaemon() {
-		// samples run at the same time do not share files
-		this.daemonFolder = fs.mkdtempSync(path.resolve(this.config.logFolder, `${this.daemonName}.`));
-		const ASCP_LOG = path.resolve(this.daemonFolder, ASCP_LOG_FILE);
-		const FILE_BASE = path.resolve(this.daemonFolder, this.daemonName);
-		const DAEMON_CONF_FILE = `${FILE_BASE}.conf`;
-		const outFile = `${FILE_BASE}.out`;
-		const errFile = `${FILE_BASE}.err`;
-		this.daemonLog = `${FILE_BASE}.log`;
-		if (this.serverPort === 0) {
-			// the daemon writes its port file in this folder: of this daemon only, readable only by the user
-			this.runtimeDir = path.resolve(this.daemonFolder, 'run');
-			fs.mkdirSync(this.runtimeDir, { mode: 0o700 });
-		}
-		const DAEMON_EXE = this.config.getPath('sdk_daemon');
-		const args = ['--config', DAEMON_CONF_FILE];
-		logDump('Daemon command', `${DAEMON_EXE} ${args.join(' ')}`);
-		logDump('Daemon out', outFile);
-		logDump('Daemon err', errFile);
-		logDump('Daemon log', this.daemonLog);
-		logDump('Ascp log', ASCP_LOG);
-		this.createConfigFile(DAEMON_CONF_FILE);
-		logger.info('Starting daemon');
-		this.stopping = false;
-		this.daemonError = null;
-		const outFd = fs.openSync(outFile, 'w');
-		const errFd = fs.openSync(errFile, 'w');
-		const daemon = spawn(DAEMON_EXE, args, {
-			stdio: ['ignore', outFd, errFd],
-		});
-		// the child process has its own copy of the file descriptors
-		fs.closeSync(outFd);
-		fs.closeSync(errFd);
-		this.transferDaemonProcess = daemon;
-		this.daemonExited = new Promise((resolve) => {
-			// `exit` is not emitted if the process could not be started
-			daemon.on('error', (error) => {
-				this.daemonFailed(`Failed to start daemon: ${error.message}`);
-				resolve();
-			});
-			daemon.on('exit', (code, signal) => {
-				if (!this.stopping) this.daemonFailed(`Daemon exited with code ${code ?? signal}, see log: ${this.daemonLog}`);
-				resolve();
-			});
-		});
-		await this.waitDaemonListening();
-	}
+    /**
+     * Create the configuration file of the daemon.
+     *
+     * See: https://developer.ibm.com/apis/catalog/aspera--aspera-transfer-sdk/Configuration%20File
+     * @param {string} confFile path of the configuration file
+     */
+    async createConfigFile(confFile) {
+        const configInfo = {
+            address: this.#serverAddress,
+            port: this.#configuredPort,
+            log_directory: this.#daemonFolder,
+            log_level: this.#config.param('trsdk', 'level'),
+            fasp_runtime: {
+                use_embedded: true,
+                log: {
+                    dir: this.#daemonFolder,
+                    level: ascpLevel(this.#config.param('trsdk', 'ascp_level')),
+                },
+            },
+        };
+        if (this.#runtimeDir !== null) {
+            configInfo.runtime_dir = this.#runtimeDir;
+        }
+        await writeFile(confFile, JSON.stringify(configInfo));
+    }
 
-	/**
-	 * Record an unexpected stop of the daemon, and abort the current transfer, if any.
-	 * @param {string} message error message
-	 */
-	daemonFailed(message) {
-		this.daemonError = new Error(message);
-		this.abortTransfer?.(this.daemonError);
-	}
+    /**
+     * Start the daemon, with its configuration, output and logs in a new folder of the log folder.
+     */
+    async startDaemon() {
+        // samples run at the same time do not share files
+        this.#daemonFolder = await mkdtemp(path.join(this.#config.logFolder, `${this.#daemonName}.`));
+        const fileBase = path.join(this.#daemonFolder, this.#daemonName);
+        const confFile = `${fileBase}.conf`;
+        const outFile = `${fileBase}.out`;
+        const errFile = `${fileBase}.err`;
+        this.#daemonLog = `${fileBase}.log`;
+        if (this.#configuredPort === 0) {
+            // the daemon writes its port file in this folder: of this daemon only, readable only by the user
+            this.#runtimeDir = path.join(this.#daemonFolder, 'run');
+            await mkdir(this.#runtimeDir, { mode: 0o700 });
+        }
+        const command = [this.#config.getPath('sdk_daemon'), '--config', confFile];
+        logDump('Daemon command', command.join(' '));
+        logDump('Daemon out', outFile);
+        logDump('Daemon err', errFile);
+        logDump('Daemon log', this.#daemonLog);
+        logDump('Ascp log', path.join(this.#daemonFolder, ASCP_LOG_FILE));
+        await this.createConfigFile(confFile);
+        logger.info('Starting daemon');
+        const out = await open(outFile, 'w');
+        const err = await open(errFile, 'w');
+        try {
+            const daemon = spawn(command[0], command.slice(1), { stdio: ['ignore', out.fd, err.fd] });
+            await once(daemon, 'spawn');
+            this.#daemonProcess = daemon;
+        } catch (error) {
+            throw new Error(`Failed to start daemon: ${error.message}`, { cause: error });
+        } finally {
+            // the child process has its own copy of the file descriptors
+            await out.close();
+            await err.close();
+        }
+        await this.waitDaemonListening();
+    }
 
-	/**
-	 * Wait for the daemon to listen, and get the port if dynamically allocated (port 0).
-	 * With port 0, the daemon writes its port in a file of its `runtime_dir` once it listens.
-	 * This requires transferd 1.1.7 or later.
-	 * @returns {Promise<void>}
-	 */
-	async waitDaemonListening() {
-		const deadline = Date.now() + STARTUP_TIMEOUT_MS;
-		while (true) {
-			if (this.daemonError) throw this.daemonError;
-			// fixed port: readiness is checked on connection
-			if (this.serverPort !== 0) return;
-			const port = TransferClient.readPortFile(this.runtimeDir);
-			if (port !== null) {
-				this.serverPort = port;
-				return;
-			}
-			if (Date.now() > deadline) throw new Error(`Port file not found in ${this.runtimeDir}: transferd 1.1.7 or later is required`);
-			await new Promise(resolve => setTimeout(resolve, 200));
-		}
-	}
+    /**
+     * Wait for the daemon to listen, and get the port if dynamically allocated (port 0).
+     *
+     * With port 0, the daemon writes its port in a file of its `runtime_dir` once it listens.
+     * This requires transferd 1.1.7 or later.
+     */
+    async waitDaemonListening() {
+        // fixed port: readiness is checked on connection
+        if (this.#configuredPort !== 0) {
+            return;
+        }
+        const deadline = performance.now() + STARTUP_TIMEOUT_SEC * 1000;
+        while (true) {
+            this.checkDaemonRunning();
+            const port = await readPortFile(this.#runtimeDir);
+            if (port !== null) {
+                this.#serverPort = port;
+                return;
+            }
+            if (performance.now() > deadline) {
+                throw new Error(`Port file not found in ${this.#runtimeDir}: transferd 1.1.7 or later is required`);
+            }
+            await sleep(POLL_INTERVAL_SEC * 1000);
+        }
+    }
 
-	/**
-	 * Read the port of the daemon in its port file `transferd.<port>.optport`, in its `runtime_dir`.
-	 * The daemon creates the file, then writes the port: an empty file is not ready yet.
-	 * @param {string} runtimeDir `runtime_dir` of the daemon
-	 * @returns {number|null} port, or none if not written (yet)
-	 */
-	static readPortFile(runtimeDir) {
-		const portFiles = fs.readdirSync(runtimeDir)
-			.filter((name) => name.endsWith(PORT_FILE_EXTENSION))
-			.map((name) => path.join(runtimeDir, name));
-		if (portFiles.length === 0) return null;
-		if (portFiles.length > 1) throw new Error(`Several port files in ${runtimeDir}`);
-		const content = fs.readFileSync(portFiles[0], 'utf8');
-		if (content === '') return null;
-		if (!/^[0-9]+$/.test(content)) throw new Error(`No port in file ${portFiles[0]}`);
-		return parseInt(content, 10);
-	}
+    /**
+     * Throw an exception if the daemon exited.
+     */
+    checkDaemonRunning() {
+        const exitCode = this.#daemonProcess.exitCode ?? this.#daemonProcess.signalCode;
+        if (exitCode !== null) {
+            this.#daemonProcess = null;
+            throw new Error(`Daemon exited with code ${exitCode}, see log: ${this.#daemonLog}`);
+        }
+    }
 
-	/**
-	 * Convert the log level of ascp from name to number.
-	 * @param {string} ascpLevel `info`, `debug` or `trace`
-	 * @returns {number} 0, 1 or 2
-	 */
-	static getAscpLogLevel(ascpLevel) {
-		switch (ascpLevel) {
-			case 'info': return 0;
-			case 'debug': return 1;
-			case 'trace': return 2;
-			default: throw new Error(`Invalid ascp_level: ${ascpLevel}`);
-		}
-	}
+    /**
+     * Connect to the daemon, and check that it answers.
+     */
+    async connectToDaemon() {
+        const channelAddress = `${this.#serverAddress}:${this.#serverPort}`;
+        // the stub code is generated at runtime from transferd.proto
+        const proto = await protoLoader.load(this.#config.getPath('proto'), PROTO_OPTIONS);
+        const transferd = grpc.loadPackageDefinition(proto).transferd.api;
+        // closed by `shutdown`, also on error
+        const service = new transferd.TransferService(channelAddress, grpc.credentials.createInsecure());
+        this.#transferService = service;
+        try {
+            const metadata = new grpc.Metadata({ waitForReady: true });
+            const options = { deadline: Date.now() + CONNECT_TIMEOUT_SEC * 1000 };
+            await promisify(service.getInfo).call(service, {}, metadata, options);
+        } catch (error) {
+            this.checkDaemonRunning();
+            throw new Error(`Failed to connect to daemon: ${channelAddress}`, { cause: error });
+        }
+        // with a fixed port, another daemon may already use the port: then ours exited
+        this.checkDaemonRunning();
+        logger.info(`Connected to daemon: ${channelAddress}`);
+    }
 
-	/**
-	 * Create the configuration file of the daemon.
-	 * See: https://developer.ibm.com/apis/catalog/aspera--aspera-transfer-sdk/Configuration%20File
-	 * @param {string} target_file path of the configuration file
-	 */
-	createConfigFile(target_file) {
-		var daemonConf = {
-			address: this.serverAddress,
-			port: this.serverPort,
-			log_directory: this.daemonFolder,
-			log_level: this.config.getParam('trsdk', 'level'),
-			fasp_runtime: {
-				use_embedded: true,
-				log: {
-					dir: this.daemonFolder,
-					level: TransferClient.getAscpLogLevel(this.config.getParam('trsdk', 'ascp_level')),
-				},
-			},
-		};
-		if (this.runtimeDir !== null) daemonConf.runtime_dir = this.runtimeDir;
-		fs.writeFileSync(target_file, JSON.stringify(daemonConf));
-	}
+    /**
+     * Start the daemon and connect to it, if not already done.
+     */
+    async startup() {
+        if (this.#transferService !== null) {
+            return;
+        }
+        try {
+            await this.startDaemon();
+            await this.connectToDaemon();
+        } catch (error) {
+            // do not leave the daemon running
+            await this.shutdown();
+            throw error;
+        }
+    }
 
-	/**
-	 * Connect to the daemon.
-	 * @returns {Promise<void>}
-	 */
-	connectToDaemon() {
-		return new Promise((resolve, reject) => {
-			const packageDefinition = protoLoader.loadSync(this.config.getPath('proto'), {
-				keepCase: true,
-				longs: String,
-				enums: String,
-				defaults: true,
-				oneofs: true,
-			});
-			const trapi = grpc.loadPackageDefinition(packageDefinition).transferd.api;
-			const address = `${this.serverAddress}:${this.serverPort}`;
-			const transferService = new trapi.TransferService(address, grpc.credentials.createInsecure());
-			transferService.waitForReady(Date.now() + CONNECT_TIMEOUT_MS, (error) => {
-				if (error) {
-					transferService.close();
-					return reject(this.daemonError ?? new Error(`Failed to connect to daemon: ${address}`));
-				}
-				this.transferService = transferService;
-				logger.info(`Connected to daemon: ${address}`);
-				resolve();
-			});
-		});
-	}
+    /**
+     * Stop the daemon, if it was started, and delete its `runtime_dir`.
+     *
+     * A killed daemon does not delete its port file.
+     */
+    async shutdown() {
+        this.#transferService?.close();
+        this.#transferService = null;
+        if (this.#daemonProcess !== null) {
+            logger.info('Stopping daemon');
+            await stopProcess(this.#daemonProcess);
+            this.#daemonProcess = null;
+        }
+        if (this.#runtimeDir !== null) {
+            await rm(this.#runtimeDir, { recursive: true, force: true });
+            this.#runtimeDir = null;
+        }
+    }
 
-	/**
-	 * Stop the daemon, if it was started: send SIGINT, and kill it if it does not stop in time.
-	 * Then delete its `runtime_dir`: a killed daemon does not delete its port file.
-	 * transferd stops cleanly on SIGINT (not on SIGTERM).
-	 * Windows has no SIGINT for child processes: the process is terminated.
-	 * @returns {Promise<void>}
-	 */
-	async shutdown() {
-		this.stopping = true;
-		this.transferService?.close();
-		this.transferService = null;
-		const daemon = this.transferDaemonProcess;
-		this.transferDaemonProcess = null;
-		if (daemon && daemon.exitCode === null && daemon.signalCode === null) {
-			logger.info('Stopping daemon');
-			// transferd stops cleanly on SIGINT (not on SIGTERM), kill it if it does not stop in time
-			daemon.kill('SIGINT');
-			const timer = setTimeout(() => {
-				logger.warn('Daemon did not stop, killing it');
-				daemon.kill('SIGKILL');
-			}, SHUTDOWN_TIMEOUT_MS);
-			await this.daemonExited;
-			clearTimeout(timer);
-		}
-		await this.daemonExited;
-		this.daemonExited = null;
-		if (this.runtimeDir !== null) {
-			fs.rmSync(this.runtimeDir, { recursive: true, force: true });
-			this.runtimeDir = null;
-		}
-	}
+    /**
+     * Start the daemon if needed, start a transfer, and wait for its end.
+     * @param {object} transferSpec transfer spec
+     */
+    async startTransferAndWait(transferSpec) {
+        await this.startup();
+        logDump('Transfer spec', transferSpec);
+        const transferRequest = {
+            transferType: 'FILE_REGULAR',
+            config: {},
+            transferSpec: JSON.stringify(transferSpec),
+        };
+        // start the transfer: the daemon sends an event on each change, until the end of the transfer
+        const events = this.#transferService.startTransferWithMonitor(transferRequest);
+        try {
+            for await (const event of events) {
+                logStatus(event.status, event.transferInfo?.averageRateKbps ?? 0);
+                checkStatus(event);
+                if (event.status === 'COMPLETED') {
+                    return;
+                }
+            }
+        } catch (error) {
+            // only gRPC errors have `details`
+            if (error.details === undefined) {
+                throw error;
+            }
+            throw new Error(`Transfer monitoring failed: ${error.details}`, { cause: error });
+        } finally {
+            // stop monitoring, if the stream is still open
+            events.cancel();
+        }
+        throw new Error('Transfer monitoring ended before transfer completion');
+    }
+}
 
-	/**
-	 * Start the daemon if needed, start a transfer, and wait for its end.
-	 * @param {object} transferSpec transfer spec
-	 * @returns {Promise<void>} resolved when the transfer is completed, rejected if it fails
-	 */
-	async startTransferAndWait(transferSpec) {
-		await this.startup();
-		const ts = JSON.stringify(transferSpec);
-		logDump('Transfer spec', ts);
+/**
+ * Throw an exception if the transfer status is failed, canceled or unknown.
+ * @param {object} event event of the transfer
+ */
+function checkStatus(event) {
+    if (['FAILED', 'CANCELED'].includes(event.status)) {
+        throw new Error(`Transfer failed: ${errorDescription(event)}`);
+    }
+    if (event.status === 'UNKNOWN_STATUS') {
+        throw new Error(`Transfer status unknown: ${errorDescription(event)}`);
+    }
+}
 
-		const startTransferRequest = {
-			transferType: 'FILE_REGULAR',
-			transferSpec: ts,
-		};
+/**
+ * Stop the daemon: send SIGINT, and kill it if it does not stop in time.
+ *
+ * transferd stops cleanly on SIGINT (not on SIGTERM).
+ * Windows has no SIGINT for child processes: the process is terminated.
+ * @param {import('node:child_process').ChildProcess} daemon daemon process
+ */
+async function stopProcess(daemon) {
+    if (daemon.exitCode !== null || daemon.signalCode !== null) {
+        return;
+    }
+    const exited = once(daemon, 'exit');
+    daemon.kill('SIGINT');
+    const timer = setTimeout(() => {
+        logger.warning('Daemon did not stop, killing it');
+        daemon.kill('SIGKILL');
+    }, SHUTDOWN_TIMEOUT_SEC * 1000);
+    await exited;
+    clearTimeout(timer);
+}
 
-		return new Promise((resolve, reject) => {
-			// start the transfer: the daemon sends an event on each change, until the end of the transfer
-			// server streaming call: events and errors are received on the stream
-			const eventStream = this.transferService.startTransferWithMonitor(startTransferRequest);
-			let finished = false;
-			const finish = (error) => {
-				if (finished) return;
-				finished = true;
-				this.abortTransfer = null;
-				// stop monitoring, if the stream is still open: the resulting `error` event (cancelled) is ignored
-				eventStream.cancel();
-				if (error) reject(error); else resolve();
-			};
-			// the daemon may exit during the transfer
-			this.abortTransfer = finish;
+/**
+ * Log the transfer status, and the rate when running.
+ * @param {string} status transfer status
+ * @param {number} averageRateKbps average rate in kilobits per second
+ */
+function logStatus(status, averageRateKbps) {
+    const rate = status === 'RUNNING' ? ` ${(averageRateKbps / 1000).toFixed(1)} Mbps` : '';
+    logger.info(`Transfer: ${status}${rate}`);
+}
 
-			eventStream.on('data', (data) => {
-				const rate = data.status === 'RUNNING' ? ` ${(Number(data.transferInfo?.averageRateKbps ?? 0) / 1000).toFixed(1)} Mbps` : '';
-				logger.info(`Transfer: ${data.status}${rate}`);
-				// `error` is empty on session errors: the cause is in session or transfer information
-				const description = () => [data.error?.description, data.sessionInfo?.errorDesc, data.transferInfo?.errorDescription]
-					.map((text) => text?.trim()).find(Boolean) ?? 'unknown error';
-				if (['FAILED', 'CANCELED'].includes(data.status)) {
-					finish(new Error(`Transfer failed: ${description()}`));
-				} else if (data.status === 'UNKNOWN_STATUS') {
-					finish(new Error(`Transfer status unknown: ${description()}`));
-				} else if (data.status === 'COMPLETED') {
-					finish();
-				}
-			});
-			eventStream.on('error', (error) => finish(new Error(`Transfer monitoring failed: ${error.message}`)));
-			eventStream.on('end', () => finish(new Error('Transfer monitoring ended before transfer completion')));
-		});
-	}
+/**
+ * Get the first non-empty error description in an event.
+ *
+ * `error` is empty on session errors: the cause is in session or transfer information.
+ * @param {object} event event of the transfer
+ * @returns {string} error description, or `unknown error`
+ */
+function errorDescription(event) {
+    const texts = [event.error?.description, event.sessionInfo?.errorDesc, event.transferInfo?.errorDescription];
+    return texts.map((text) => text?.trim()).find(Boolean) ?? 'unknown error';
+}
 
-	/**
-	 * Get the transfer spec from the response of Node API `upload_setup` or `download_setup`, and throw an exception on error.
-	 *
-	 * The Node API may return an error in the response data, or an empty object, instead of an HTTP error.
-	 * @param {object|null} responseData response data, for a single transfer request
-	 * @returns {object} transfer spec
-	 */
-	static transferSpecFromSetup(responseData) {
-		const result = responseData?.transfer_specs?.[0] ?? {};
-		const error = responseData?.error ?? result.error;
-		if (error) {
-			throw new Error(`Node API error: ${error.user_message}`);
-		}
-		if (!result.transfer_spec) {
-			throw new Error('No transfer spec in Node API response');
-		}
-		return result.transfer_spec;
-	}
+/**
+ * Get the transfer spec from the response of the Node API (`upload_setup`), and throw an exception on error.
+ *
+ * The Node API may return an error in the response data, or an empty object, instead of an HTTP error.
+ * @param {object|null} responseData response data, for a single transfer request
+ * @returns {object} transfer spec
+ */
+export function transferSpecFromSetup(responseData) {
+    const result = responseData?.transfer_specs?.[0];
+    const error = responseData?.error ?? result?.error;
+    if (error) {
+        throw new Error(`Node API error: ${error.user_message}`);
+    }
+    if (!result?.transfer_spec) {
+        throw new Error('No transfer spec in Node API response');
+    }
+    return result.transfer_spec;
+}
+
+/**
+ * Read the port of the daemon in its port file `transferd.<port>.optport`, in its `runtime_dir`.
+ *
+ * The daemon creates the file, then writes the port: an empty file is not ready yet.
+ * @param {string} runtimeDir `runtime_dir` of the daemon
+ * @returns {Promise<number|null>} port, or none if not written (yet)
+ */
+export async function readPortFile(runtimeDir) {
+    const portFiles = (await readdir(runtimeDir)).filter((name) => name.endsWith(PORT_FILE_EXTENSION));
+    if (portFiles.length === 0) {
+        return null;
+    }
+    if (portFiles.length > 1) {
+        throw new Error(`Several port files in ${runtimeDir}`);
+    }
+    const portFile = path.join(runtimeDir, portFiles[0]);
+    const content = await readFile(portFile, 'utf8');
+    if (content === '') {
+        return null;
+    }
+    if (!/^[0-9]+$/.test(content)) {
+        throw new Error(`No port in file ${portFile}`);
+    }
+    return Number(content);
+}
+
+/**
+ * Convert the log level of ascp from name to number.
+ * @param {string} level `info`, `debug` or `trace`
+ * @returns {number} 0, 1 or 2
+ */
+export function ascpLevel(level) {
+    if (!Object.hasOwn(ASCP_LEVELS, level)) {
+        throw new Error(`Invalid ascp level: ${level}`);
+    }
+    return ASCP_LEVELS[level];
 }

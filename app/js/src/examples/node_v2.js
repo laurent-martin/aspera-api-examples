@@ -1,34 +1,37 @@
 #!/usr/bin/env node
-// laurent.martin.aspera@fr.ibm.com
+/**
+ * HSTS with the Node API: upload files with a transfer spec V2.
+ *
+ * The Transfer Daemon calls the Node API to get the authorization: the sample does not call it.
+ */
+import { Configuration, basicAuthorization, logger } from '../utils/configuration.js';
 import { TransferClient } from '../utils/transfer_client.js';
-import { Configuration, logger } from '../utils/configuration.js';
 
 const config = new Configuration();
 const transferClient = new TransferClient(config);
 
-// create transfer spec version 2
-const transferSpecV2 = {
-	title: 'send using Node API and ts v2',
-	session_initiation: {
-		node_api: {
-			url: config.getParam('node','url'),
-			headers: [
-				Configuration.basicAuthHeaderKeyValue(config.getParam('node','username'), config.getParam('node','password'))
-			]
-		}
-	},
-	direction: 'send',
-	assets: {
-		destination_root: config.getParam('node','folder_upload'),
-		paths: []
-	}
-}
-
-config.addSources(transferSpecV2, 'assets.paths')
-
 try {
-	logger.info('Uploading files');
-	await transferClient.startTransferAndWait(transferSpecV2);
+    const tSpec = {
+        direction: 'send',
+        session_initiation: {
+            node_api: {
+                url: config.param('node', 'url'),
+                headers: [
+                    {
+                        key: 'Authorization',
+                        value: basicAuthorization(config.param('node', 'username'), config.param('node', 'password')),
+                    },
+                ],
+            },
+        },
+        assets: {
+            destination_root: config.param('node', 'folder_upload'),
+        },
+    };
+    config.addSources(tSpec, 'assets.paths');
+
+    logger.info('Uploading files');
+    await transferClient.startTransferAndWait(tSpec);
 } finally {
-	await transferClient.shutdown();
+    await transferClient.shutdown();
 }

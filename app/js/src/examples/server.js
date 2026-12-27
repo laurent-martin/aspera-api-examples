@@ -1,76 +1,35 @@
 #!/usr/bin/env node
-// laurent.martin.aspera@fr.ibm.com
-import { TransferClient } from '../utils/transfer_client.js';
+/**
+ * HSTS: upload files with SSH credentials, and a transfer spec V1.
+ */
 import { Configuration, logger } from '../utils/configuration.js';
-import path from 'path';
+import { TransferClient } from '../utils/transfer_client.js';
+
+// port of SSH on an HSTS, if not specified in the URL
+const SSH_DEFAULT_PORT = 33001;
 
 const config = new Configuration();
 const transferClient = new TransferClient(config);
 
-// get destination server from example config
-const server_url = new URL(config.getParam('server','url'));
-if (server_url.protocol !== 'ssh:') throw new Error(`Expecting SSH URL: ${server_url}`);
-
-// downloaded file is then uploaded
-const local_file = path.join('/', config.tmpFolder, config.getParam('server','file_download').split('/').pop());
-
-// base transfer spec V1 with server information
-var t_spec1_generic = {
-	remote_host: server_url.hostname,
-	ssh_port: parseInt(server_url.port),
-	remote_user: config.getParam('server','username'),
-	remote_password: config.getParam('server','password'),
-}
-
-// Example 1: download
-// direction is relative to us, client, i.e. receive = download
-const test1 = () => {
-	logger.info('Downloading file');
-	t_spec1_generic.direction = 'receive';
-	// note that the destination root on download is relative to the CWD of transferd, NOT this process
-	// so prefer to use abs. paths
-	t_spec1_generic.destination_root = config.tmpFolder;
-	t_spec1_generic.paths = [{ source: config.getParam('server','file_download') }];
-	return transferClient.startTransferAndWait(t_spec1_generic);
-}
-
-// Example 2: upload: single file upload to existing folder.
-const test2 = () => {
-	logger.info('Uploading file');
-	t_spec1_generic.direction = 'send';
-	t_spec1_generic.destination_root = config.getParam('server','folder_upload');
-	t_spec1_generic.paths = [{ source: local_file }];
-	t_spec1_generic.tags = { my_sample_tag: 'hello' };
-	return transferClient.startTransferAndWait(t_spec1_generic);
-}
-
-// Example 3: upload: single file upload to non-existing folder
-// if there is only one source file and destination does not exist, then "FASP" assumes it is destination filename
-// but if destination is a folder, it will send same source filename into folder
-// so enforce folder creation, to be sure of what happens
-const test3 = () => {
-	logger.info('Uploading file to new folder');
-	t_spec1_generic.destination_root = config.getParam('server','folder_upload') + '/new_folder';
-	t_spec1_generic.create_dir = true;
-	return transferClient.startTransferAndWait(t_spec1_generic);
-}
-
-// Example 4: upload: send to sub folder, but using file pairs
-const test4 = () => {
-	logger.info('Uploading file with new name');
-	t_spec1_generic.destination_root = config.getParam('server','folder_upload');
-	delete t_spec1_generic.create_dir;
-	t_spec1_generic.paths = [{ source: local_file, destination: 'xxx/newfilename.ext' }];
-	return transferClient.startTransferAndWait(t_spec1_generic);
-}
-
-// tests are executed sequentially, the same daemon is used for all transfers
 try {
-	await transferClient.startup();
-	await test1();
-	await test2();
-	await test3();
-	await test4();
+    const serverUrl = new URL(config.param('server', 'url'));
+    if (serverUrl.protocol !== 'ssh:') {
+        throw new Error(`Expecting SSH URL: ${serverUrl.href}`);
+    }
+
+    // `direction` is relative to the client: `send` is an upload, `receive` is a download
+    const tSpec = {
+        direction: 'send',
+        remote_host: serverUrl.hostname,
+        ssh_port: Number(serverUrl.port) || SSH_DEFAULT_PORT,
+        remote_user: config.param('server', 'username'),
+        remote_password: config.param('server', 'password'),
+        destination_root: config.param('server', 'folder_upload'),
+    };
+    config.addSources(tSpec, 'paths');
+
+    logger.info('Uploading files');
+    await transferClient.startTransferAndWait(tSpec);
 } finally {
-	await transferClient.shutdown();
+    await transferClient.shutdown();
 }

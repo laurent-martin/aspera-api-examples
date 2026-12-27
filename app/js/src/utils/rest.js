@@ -1,63 +1,43 @@
-import ky from 'ky';
-import fs from 'fs';
-import { randomUUID } from 'crypto';
-import jwt from 'jsonwebtoken';
-import { Agent } from 'undici';
-import { Configuration, logger, logDump } from './configuration.js';
+/**
+ * Simple REST client.
+ */
+import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 
-// used when server certificate is not verified (development servers with self-signed certificate)
-const INSECURE_AGENT = new Agent({ connect: { rejectUnauthorized: false } });
+import jwt from 'jsonwebtoken';
+import { Agent, fetch } from 'undici';
+
+import { basicAuthorization, logDump, logger, maskSecrets } from './configuration.js';
+
+// go back in time, to accept a clock difference between client and server
 const JWT_CLIENT_SERVER_OFFSET_SEC = 60;
+// validity of the JWT
 const JWT_VALIDITY_SEC = 600;
 const MIME_JSON = 'application/json';
-const MIME_WWW = 'application/x-www-form-urlencoded';
-const IETF_GRANT_JWT = 'urn:ietf:params:oauth:grant-type:jwt-bearer';
-
-// log HTTP headers
-const DEBUG_HTTP = false;
+const MIME_FORM = 'application/x-www-form-urlencoded';
+const GRANT_TYPE_JWT = 'urn:ietf:params:oauth:grant-type:jwt-bearer';
+// max wait time for a response of the server
+const HTTP_TIMEOUT_SEC = 60;
+// mandatory keys for bearer authentication
+const AUTH_DATA_KEYS = ['token_url', 'key_pem_path', 'client_id', 'client_secret', 'iss', 'aud', 'sub'];
 
 /**
  * Simple REST client, with Basic or OAuth 2 JWT Bearer authentication.
  */
 export class Rest {
+    #baseUrl;
+    #authData = null;
+    // connections to the server, with or without verification of its certificate
+    #agent;
+    #headers = {};
+
     /**
      * Create a REST client.
      * @param {string} baseUrl base URL of the API
      */
     constructor(baseUrl) {
-        this.verify = true;
-        // fetch with or without verification of server certificate, according to `setVerify`
-        const fetchWithVerify = (input, init) => fetch(input, this.verify ? init : { ...init, dispatcher: INSECURE_AGENT });
-        // HTTP errors are checked in `send`
-        this.http = Rest.addHttpDebug(ky.create({ fetch: fetchWithVerify, throwHttpErrors: false }));
-        this.baseUrl = baseUrl;
-        this.authData = null;
-        this.headers = {};
-    }
-
-    /**
-     * Add logs of HTTP headers, if enabled with `DEBUG_HTTP`.
-     * @param {object} the_ky ky instance
-     * @returns {object} ky instance
-     */
-    static addHttpDebug(the_ky) {
-        if (!DEBUG_HTTP) {
-            return the_ky;
-        }
-        return the_ky.extend({
-            hooks: {
-                beforeRequest: [
-                    ({ request }) => {
-                        logDump('Request headers', Object.fromEntries(request.headers));
-                    }
-                ],
-                afterResponse: [
-                    ({ response }) => {
-                        logDump('Response headers', Object.fromEntries(response.headers));
-                    }
-                ]
-            }
-        });
+        this.#baseUrl = baseUrl;
+        this.setVerify(true);
     }
 
     /**
@@ -65,7 +45,7 @@ export class Rest {
      * @param {boolean} verify false for development servers with a self-signed certificate
      */
     setVerify(verify) {
-        this.verify = verify;
+        this.#agent = new Agent({ connect: { rejectUnauthorized: verify } });
     }
 
     /**
@@ -73,31 +53,28 @@ export class Rest {
      * @param {Object<string, string>} headers header names and values
      */
     addHeaders(headers) {
-        this.headers = { ...this.headers, ...headers };
+        Object.assign(this.#headers, headers);
     }
 
     /**
      * Use Basic authentication.
-     * @param {string} user user name
+     * @param {string} username user name
      * @param {string} password password
      */
-    setAuthBasic(user, password) {
-        this.authData = null;
-        this.headers['Authorization'] = Configuration.basicAuthorization(user, password);
+    setAuthBasic(username, password) {
+        this.#headers.Authorization = basicAuthorization(username, password);
     }
 
     /**
      * Use OAuth 2 Bearer authentication, with a JWT signed with a private key.
-     * @param {object} authData `token_url`, `key_pem_path`, `client_id`, `client_secret`, `iss`, `aud`, `sub`, and optionally `org`
+     * @param {object} authData `token_url`, `key_pem_path`, `client_id`, `client_secret`, `iss`, `aud`, `sub` (and `org`)
      */
     setAuthBearer(authData) {
-        const mandatoryKeys = ['token_url', 'aud', 'client_id', 'client_secret', 'key_pem_path', 'iss', 'sub'];
-        const missingKeys = mandatoryKeys.filter(key => !(key in authData));
-
+        const missingKeys = AUTH_DATA_KEYS.filter((key) => !authData[key]);
         if (missingKeys.length > 0) {
-            throw new Error(`Missing keys in auth data: ${missingKeys.sort().join(', ')}`);
+            throw new Error(`Missing keys in auth data: ${missingKeys.join(', ')}`);
         }
-        this.authData = authData;
+        this.#authData = authData;
     }
 
     /**
@@ -108,7 +85,7 @@ export class Rest {
      * @param {string|null} [scope] OAuth scope of the token, or none
      */
     async setDefaultScope(scope = null) {
-        this.headers['Authorization'] = await this.getBearerToken(scope);
+        this.#headers.Authorization = await this.bearerAuthorization(scope);
     }
 
     /**
@@ -116,145 +93,129 @@ export class Rest {
      * @param {string|null} [scope] OAuth scope of the token, or none
      * @returns {Promise<string>} value of the Authorization header: `Bearer <token>`
      */
-    async getBearerToken(scope = null) {
-        const tokenUrl = this.authData.token_url;
-        const privateKeyPem = fs.readFileSync(this.authData.key_pem_path, 'utf8');
-        const secondsSinceEpoch = Math.floor(Date.now() / 1000);
+    async bearerAuthorization(scope = null) {
+        if (this.#authData === null) {
+            throw new Error('Auth data not set');
+        }
+        const privateKeyPem = await readFile(this.#authData.key_pem_path, 'utf8');
+        const now = Math.floor(Date.now() / 1000);
         const jwtPayload = {
-            iss: this.authData.iss,   // issuer
-            sub: this.authData.sub,   // subject
-            aud: this.authData.aud,   // audience
-            iat: secondsSinceEpoch - JWT_CLIENT_SERVER_OFFSET_SEC, // issued at
-            nbf: secondsSinceEpoch - JWT_CLIENT_SERVER_OFFSET_SEC, // not before
-            exp: secondsSinceEpoch + JWT_VALIDITY_SEC, // expiration
-            jti: randomUUID(),
+            iss: this.#authData.iss, // issuer
+            sub: this.#authData.sub, // subject
+            aud: this.#authData.aud, // audience
+            iat: now - JWT_CLIENT_SERVER_OFFSET_SEC, // issued at
+            nbf: now - JWT_CLIENT_SERVER_OFFSET_SEC, // not before
+            exp: now + JWT_VALIDITY_SEC, // expiration
+            jti: randomUUID(), // unique identifier
         };
-        if (this.authData.org) {
-            jwtPayload.org = this.authData.org;
+        if (this.#authData.org) {
+            jwtPayload.org = this.#authData.org;
         }
         const tokenParameters = {
-            client_id: this.authData.client_id,
-            grant_type: IETF_GRANT_JWT,
-            assertion: jwt.sign(jwtPayload, privateKeyPem, { algorithm: 'RS256', header: { typ: 'JWT' } }),
+            client_id: this.#authData.client_id,
+            grant_type: GRANT_TYPE_JWT,
+            assertion: jwt.sign(jwtPayload, privateKeyPem, { algorithm: 'RS256' }),
         };
-        if (scope) {
+        if (scope !== null) {
             tokenParameters.scope = scope;
         }
-        // the client authenticates with Basic authentication
-        const data = await this.send('POST', tokenUrl, {
+        const response = await send('POST', this.#authData.token_url, {
             headers: {
-                'Content-Type': MIME_WWW,
-                'Accept': MIME_JSON,
-                'Authorization': Configuration.basicAuthorization(this.authData.client_id, this.authData.client_secret),
+                Accept: MIME_JSON,
+                'Content-Type': MIME_FORM,
+                Authorization: basicAuthorization(this.#authData.client_id, this.#authData.client_secret),
             },
             body: new URLSearchParams(tokenParameters).toString(),
+            dispatcher: this.#agent,
         });
-        return `Bearer ${data.access_token}`;
-    }
-
-    /**
-     * Send an HTTP request, log request and response bodies, and throw an exception on error.
-     * @param {string} method HTTP method
-     * @param {string} url URL without query
-     * @param {object} options ky options, with request body in `body` (text) or `json` (object)
-     * @returns {Promise<object|null>} response data, or none if the response is empty
-     */
-    async send(method, url, options) {
-        logger.debug(`HTTP ${method} ${url}`);
-        const requestBody = options.json ? JSON.stringify(options.json) : options.body;
-        if (requestBody) {
-            logDump('Request body', requestBody);
+        const accessToken = JSON.parse(response).access_token;
+        if (!accessToken) {
+            throw new Error('No access_token in token response');
         }
-        const response = await this.http(url, { ...options, method });
-        const responseBody = await response.text();
-        if (!response.ok) {
-            throw new Error(`HTTP ${response.status} for ${method} ${url}: ${responseBody}`);
-        }
-        if (!responseBody) {
-            return null;
-        }
-        logDump('Response body', responseBody);
-        return JSON.parse(responseBody);
+        return `Bearer ${accessToken}`;
     }
 
     /**
      * Call the API: send a request, and get the response data.
      * @param {string} method HTTP method
-     * @param {string} [endpoint] path of the endpoint, relative to the base URL
-     * @param {object|null} [body] request data, sent in JSON
-     * @param {object|null} [query] query parameters
-     * @param {Object<string, string>|null} [headers] additional headers
-     * @returns {Promise<object|null>} response data, or none if the response is empty
+     * @param {string} endpoint path of the endpoint, relative to the base URL
+     * @param {object|null} [body] request data, sent in JSON, or none
+     * @param {Object<string, string>|null} [query] query parameters, or none
+     * @returns {Promise<*>} response data, or none if the response is empty
      */
-    async call(method, endpoint = '', body = null, query = null, headers = null) {
-        const url = endpoint ? `${this.baseUrl}/${endpoint}` : this.baseUrl;
-        const reqHeaders = { ...this.headers, Accept: MIME_JSON };
-
-        if (method === 'POST' || method === 'PUT') {
-            reqHeaders['Content-Type'] = MIME_JSON;
+    async call(method, endpoint, body = null, query = null) {
+        const options = { headers: { Accept: MIME_JSON }, query, dispatcher: this.#agent };
+        if (body !== null) {
+            options.headers['Content-Type'] = MIME_JSON;
+            options.body = JSON.stringify(body);
         }
-
-        if (headers) {
-            Object.assign(reqHeaders, headers);
-        }
-
-        const options = {
-            headers: reqHeaders,
-        };
-
-        if (body) {
-            options.json = body;
-        }
-
-        if (query) {
-            options.searchParams = query;
-        }
-
-        const data = await this.send(method, url, options);
-        if (method === 'PUT' || method === 'DELETE') {
-            return null;
-        }
-        return data;
+        Object.assign(options.headers, this.#headers);
+        const response = await send(method, `${this.#baseUrl}/${endpoint}`, options);
+        return response ? JSON.parse(response) : null;
     }
 
     /**
      * Create a resource (HTTP POST).
      * @param {string} endpoint path of the endpoint, relative to the base URL
      * @param {object} data request data, sent in JSON
-     * @returns {Promise<object>} response data
+     * @param {Object<string, string>|null} [query] query parameters, or none
+     * @returns {Promise<*>} response data, or none if the response is empty
      */
-    create(endpoint, data) {
-        return this.call('POST', endpoint, data);
+    async create(endpoint, data, query = null) {
+        return this.call('POST', endpoint, data, query);
     }
 
     /**
      * Read a resource (HTTP GET).
      * @param {string} endpoint path of the endpoint, relative to the base URL
-     * @param {object|null} [params] query parameters
-     * @returns {Promise<object>} response data
+     * @param {Object<string, string>|null} [query] query parameters, or none
+     * @returns {Promise<*>} response data, or none if the response is empty
      */
-    read(endpoint, params = null) {
-        return this.call('GET', endpoint, null, params);
+    async read(endpoint, query = null) {
+        return this.call('GET', endpoint, null, query);
     }
 
     /**
      * Update a resource (HTTP PUT).
      * @param {string} endpoint path of the endpoint, relative to the base URL
      * @param {object} data request data, sent in JSON
-     * @returns {Promise<null>}
      */
-    update(endpoint, data) {
-        return this.call('PUT', endpoint, data);
+    async update(endpoint, data) {
+        await this.call('PUT', endpoint, data);
     }
 
     /**
      * Delete a resource (HTTP DELETE).
      * @param {string} endpoint path of the endpoint, relative to the base URL
-     * @returns {Promise<null>}
      */
-    delete(endpoint) {
-        return this.call('DELETE', endpoint);
+    async delete(endpoint) {
+        await this.call('DELETE', endpoint);
     }
 }
 
-export default Rest;
+/**
+ * Send an HTTP request, log request and response bodies, and throw an exception on error.
+ * @param {string} method HTTP method
+ * @param {string} url URL without query
+ * @param {object} options options of `fetch`, and `query`: query parameters, or none
+ * @returns {Promise<string>} body of the HTTP response
+ */
+async function send(method, url, { query = null, ...options }) {
+    logger.debug(`HTTP ${method} ${url}`);
+    if (options.body) {
+        logDump('Request body', options.body);
+    }
+    const response = await fetch(query === null ? url : `${url}?${new URLSearchParams(query)}`, {
+        ...options,
+        method,
+        signal: AbortSignal.timeout(HTTP_TIMEOUT_SEC * 1000),
+    });
+    const responseBody = await response.text();
+    if (!response.ok) {
+        throw new Error(`HTTP ${response.status} for ${method} ${url}: ${maskSecrets(responseBody)}`);
+    }
+    if (responseBody) {
+        logDump('Response body', responseBody);
+    }
+    return responseBody;
+}

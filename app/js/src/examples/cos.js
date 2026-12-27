@@ -1,34 +1,34 @@
 #!/usr/bin/env node
-// laurent.martin.aspera@fr.ibm.com
-import { TransferClient } from '../utils/transfer_client.js';
+/**
+ * IBM Cloud Object Storage (COS): upload files with a transfer spec V2.
+ *
+ * The Transfer Daemon calls the API of COS to get the authorization: the sample does not call it.
+ */
 import { Configuration, logger } from '../utils/configuration.js';
+import { TransferClient } from '../utils/transfer_client.js';
 
 const config = new Configuration();
 const transferClient = new TransferClient(config);
 
-// create transfer spec version 2
-const transferSpecV2 = {
-	title: 'send to COS using ts v2',
-	direction: 'send',
-	session_initiation: {
-		icos: {
-			api_key: config.getParam('cos', 'key'),
-			bucket: config.getParam('cos', 'bucket'),
-			ibm_service_instance_id: config.getParam('cos', 'crn'),
-			ibm_service_endpoint: config.getParam('cos', 'endpoint'),
-		}
-	},
-	assets: {
-		destination_root: '/',
-		paths: []
-	},
-}
-
-config.addSources(transferSpecV2, 'assets.paths')
-
 try {
-	logger.info('Uploading files');
-	await transferClient.startTransferAndWait(transferSpecV2);
+    const tSpec = {
+        direction: 'send',
+        session_initiation: {
+            icos: {
+                api_key: config.param('cos', 'key'),
+                bucket: config.param('cos', 'bucket'),
+                ibm_service_instance_id: config.param('cos', 'crn'),
+                ibm_service_endpoint: config.param('cos', 'endpoint'),
+            },
+        },
+        assets: {
+            destination_root: config.param('cos', 'folder_upload', '/'),
+        },
+    };
+    config.addSources(tSpec, 'assets.paths');
+
+    logger.info('Uploading files');
+    await transferClient.startTransferAndWait(tSpec);
 } finally {
-	await transferClient.shutdown();
+    await transferClient.shutdown();
 }

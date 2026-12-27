@@ -1,20 +1,34 @@
 DIR_TOP=$(realpath ../..)/
-TEST_CASES=minimal server server_v2 node_v2 node faspex5 aoc cos
+TEST_CASES=minimal server server_v2 node node_v2 shares faspex5 faspex5_remote aoc cos
 include $(DIR_TOP)common.mak
-SRC=./src/
+# location of sample code
+SRC=src/
 EXAMPLES=$(SRC)examples/
-COMMON_SRC=$(SRC)utils/configuration.js $(SRC)utils/transfer_client.js
+# file written by npm at the end of the installation of the dependencies
+NODE_MODULES=node_modules/.package-lock.json
+# files to check and format
+JS_FILES=$(SRC) test eslint.config.js
+# Run all samples
 all:: $(TEST_FLAGS)
-$(DIR_TESTED_FLAG)%: $(GBL_FILE_SAMPLE) $(FILES_RUNTIME) node_modules/.package-lock.json $(COMMON_SRC) $(EXAMPLES)%.js 
-	@echo "== Test: $(notdir $@) ==========================="
-	node $(EXAMPLES)$(notdir $@).js $(GBL_FILE_SAMPLE)
-	@sleep 2
-	@mkdir -p $(DIR_TESTED_FLAG)
-	@touch $@
-build:: node_modules/.package-lock.json
+# Run one sample
+$(DIR_TESTED_FLAG)%: $(EXAMPLES)%.js $(wildcard $(SRC)utils/*.js) $(NODE_MODULES) $(GBL_FILE_SAMPLE) $(FILES_RUNTIME)
+	$(SAMPLE_BEGIN)
+	node $< $(GBL_FILE_SAMPLE)
+	$(SAMPLE_END)
+# no compilation: check the syntax
+build:: $(NODE_MODULES)
 	for f in $(EXAMPLES)*.js $(SRC)utils/*.js; do node --check $$f || exit 1; done
-# install packages with the versions of package-lock.json
-node_modules/.package-lock.json: package.json package-lock.json
+test:: $(NODE_MODULES)
+	DIR_TOP=$(DIR_TEST_DATA) node --test
+lint:: $(NODE_MODULES)
+	npx eslint $(JS_FILES)
+	npx prettier --check $(JS_FILES)
+format:: $(NODE_MODULES)
+	npx prettier --write $(JS_FILES)
+	npx eslint --fix $(JS_FILES)
+# install the dependencies, with the versions of package-lock.json
+$(NODE_MODULES): package.json package-lock.json
 	npm ci
-clean::
-	rm -fr node_modules tmp
+	@touch $@
+clobber::
+	rm -fr node_modules

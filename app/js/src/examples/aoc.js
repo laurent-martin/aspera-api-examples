@@ -1,23 +1,35 @@
 #!/usr/bin/env node
-// laurent.martin.aspera@fr.ibm.com
-// Aspera on Cloud
-// Send a package to shared inbox (name in config file) in given workspace (name in config file)
-
+/**
+ * Aspera on Cloud (AoC): send a package with local files to a shared inbox of a workspace.
+ */
 import { Configuration, logger } from '../utils/configuration.js';
-import { TransferClient } from '../utils/transfer_client.js';
 import { Rest } from '../utils/rest.js';
-import { randomUUID } from 'crypto';
+import { TransferClient } from '../utils/transfer_client.js';
 
-// AoC API base URL
-const AOC_API_V1_BASE_URL = 'https://api.ibmaspera.com/api/v1';
-const AOC_OAUTH_AUDIENCE = 'https://api.asperafiles.com/api/v1/oauth2/token';
+// API of AoC: https://developer.ibm.com/apis/catalog?search=%22aspera%20on%20cloud%20api%22
+const AOC_API_URL = 'https://api.ibmaspera.com/api/v1';
+const AOC_TOKEN_AUDIENCE = 'https://api.asperafiles.com/api/v1/oauth2/token';
+const PACKAGE_NAME = 'Sample package';
+// number of parallel transfer sessions (typically, 1)
+const TRANSFER_SESSIONS = 1;
+// files of at least this size, in bytes, are split between sessions
+const MULTI_SESSION_THRESHOLD = 500000;
 
-// Package name and number of sessions
-const packageName = 'sample package JavaScript';
-const transferSessions = 1;
-
-const config = new Configuration();
-const transferClient = new TransferClient(config);
+/**
+ * Find a resource of AoC by its name.
+ * @param {Rest} aocApi REST client of AoC
+ * @param {string} endpoint type of resource: `workspaces`, `dropboxes`...
+ * @param {string} name name of the resource
+ * @param {Object<string, string>|null} [query] additional query parameters, or none
+ * @returns {Promise<object>} information about the resource
+ */
+async function lookupByName(aocApi, endpoint, name, query = null) {
+    const resources = await aocApi.read(endpoint, { ...query, q: name });
+    if (resources.length !== 1) {
+        throw new Error(`Found ${resources.length} ${endpoint} for ${name}`);
+    }
+    return resources[0];
+}
 
 /**
  * Generate the transfer cookie of AoC, that identifies the application and the user.
@@ -27,115 +39,97 @@ const transferClient = new TransferClient(config);
  * @returns {string} cookie
  */
 function generateCookie(app, userName, userId) {
-    const encodedApp = Buffer.from(app).toString('base64');
-    const encodedUserName = Buffer.from(userName).toString('base64');
-    const encodedUserId = Buffer.from(userId).toString('base64');
-    return `aspera.aoc:${encodedApp}:${encodedUserName}:${encodedUserId}`;
+    const encoded = [app, userName, userId].map((value) => Buffer.from(value).toString('base64'));
+    return ['aspera.aoc', ...encoded].join(':');
 }
 
-const aocApi = new Rest(AOC_API_V1_BASE_URL);
-aocApi.setAuthBearer({
-    token_url: `${AOC_API_V1_BASE_URL}/oauth2/${config.getParam('aoc', 'org')}/token`,
-    key_pem_path: config.getParam('aoc', 'private_key'),
-    client_id: config.getParam('aoc', 'client_id'),
-    client_secret: config.getParam('aoc', 'client_secret'),
-    iss: config.getParam('aoc', 'client_id'),
-    aud: AOC_OAUTH_AUDIENCE,
-    sub: config.getParam('aoc', 'user_email'),
-    org: config.getParam('aoc', 'org'),
-});
-await aocApi.setDefaultScope('user:all');
+const config = new Configuration();
+const transferClient = new TransferClient(config);
 
-// Get user info
-logger.info('Getting user information');
-const userInfo = await aocApi.read('self');
-
-// Get workspace info
-const workspaceName = config.getParam('aoc', 'workspace');
-logger.info(`Getting workspace: ${workspaceName}`);
-let responseData = await aocApi.read('workspaces', { q: workspaceName });
-if (responseData.length !== 1) throw new Error(`Found ${responseData.length} workspaces for ${workspaceName}`);
-const workspaceInfo = responseData[0];
-
-// Get shared inbox info
-const sharedInboxName = config.getParam('aoc', 'shared_inbox');
-logger.info(`Getting shared inbox: ${sharedInboxName}`);
-responseData = await aocApi.read('dropboxes', {
-    current_workspace_id: workspaceInfo.id,
-    q: sharedInboxName
-});
-if (responseData.length !== 1) throw new Error(`Found ${responseData.length} shared inboxes for ${sharedInboxName}`);
-const dropboxInfo = responseData[0];
-
-// Create a new package
-logger.info('Creating package');
-const packageInfo = await aocApi.create('packages', {
-    workspace_id: workspaceInfo.id,
-    recipients: [{ id: dropboxInfo.id, type: 'dropbox' }],
-    name: packageName,
-    note: 'My package note',
-});
-
-// Get node information
-logger.info('Getting node information');
-const nodeInfo = await aocApi.read(`nodes/${packageInfo.node_id}`);
-
-// Set expected transfers
-logger.info('Setting expected transfers');
-await aocApi.update(`packages/${packageInfo.id}`, {
-    sent: true,
-    transfers_expected: transferSessions
-});
-
-// Generate bearer token for transfer
-// Tags of the transfer spec:
-// - `node`: mandatory, HSTS authorizes the bearer token for this access key and folder
-// - `app`, `files`: mandatory, AoC links the transfer to the package
-// - `usage_id`, `xfer_retry`: optional
-const tSpec = {
-    direction: 'send',
-    token: await aocApi.getBearerToken(`node.${nodeInfo.access_key}:user:all`),
-    tags: {
-        aspera: {
-            app: 'packages',
-            files: {
-                node_id: nodeInfo.id,
-                package_id: packageInfo.id,
-                package_name: packageInfo.name,
-                package_operation: 'upload',
-                files_transfer_action: 'upload_package',
-                workspace_name: workspaceInfo.name,
-                workspace_id: workspaceInfo.id
-            },
-            node: {
-                access_key: nodeInfo.access_key,
-                file_id: packageInfo.contents_file_id
-            },
-            usage_id: `aspera.files.workspace.${workspaceInfo.id}`,
-            xfer_id: randomUUID(),
-            xfer_retry: 3600
-        }
-    },
-    remote_host: nodeInfo.host,
-    remote_user: 'xfer',
-    ssh_port: 33001,
-    fasp_port: 33001,
-    cookie: generateCookie('packages', userInfo.name, userInfo.email),
-    create_dir: true,
-    target_rate_kbps: 100000,
-    paths: []
-};
-
-if (transferSessions !== 1) {
-    tSpec.multi_session = transferSessions;
-    tSpec.multi_session_threshold = 500000;
-}
-
-// Add file list to transfer spec
-config.addSources(tSpec, 'paths');
-
-// Start the transfer using the transfer client
 try {
+    const aocApi = new Rest(AOC_API_URL);
+    aocApi.setAuthBearer({
+        token_url: `${AOC_API_URL}/oauth2/${config.param('aoc', 'org')}/token`,
+        key_pem_path: config.param('aoc', 'private_key'),
+        client_id: config.param('aoc', 'client_id'),
+        client_secret: config.param('aoc', 'client_secret'),
+        iss: config.param('aoc', 'client_id'),
+        aud: AOC_TOKEN_AUDIENCE,
+        sub: config.param('aoc', 'user_email'),
+        org: config.param('aoc', 'org'),
+    });
+    await aocApi.setDefaultScope('user:all');
+
+    logger.info('Getting user information');
+    const userInfo = await aocApi.read('self');
+
+    logger.info('Getting workspace');
+    const workspaceInfo = await lookupByName(aocApi, 'workspaces', config.param('aoc', 'workspace'));
+
+    // a shared inbox is a `dropbox` in the API
+    logger.info('Getting shared inbox');
+    const dropboxInfo = await lookupByName(aocApi, 'dropboxes', config.param('aoc', 'shared_inbox'), {
+        current_workspace_id: workspaceInfo.id,
+    });
+
+    // this allocates a folder for the package on the storage
+    logger.info('Creating package');
+    const packageInfo = await aocApi.create('packages', {
+        workspace_id: workspaceInfo.id,
+        recipients: [{ id: dropboxInfo.id, type: 'dropbox' }],
+        name: PACKAGE_NAME,
+        note: 'My package note',
+        sent: true,
+        transfers_expected: TRANSFER_SESSIONS,
+    });
+
+    // the node is the HSTS of the package
+    logger.info('Getting node information');
+    const nodeInfo = await aocApi.read(`nodes/${packageInfo.node_id}`);
+
+    // AoC does not provide the transfer spec: the client builds it, with a bearer token for the node
+    // tags of the transfer spec:
+    // - `node`: mandatory, HSTS authorizes the bearer token for this access key and folder
+    // - `app`, `files`: mandatory, AoC links the transfer to the package
+    // - `usage_id`, `xfer_retry`: optional
+    logger.info('Getting transfer spec');
+    const tSpec = {
+        direction: 'send',
+        remote_host: nodeInfo.host,
+        remote_user: 'xfer',
+        ssh_port: 33001,
+        fasp_port: 33001,
+        token: await aocApi.bearerAuthorization(`node.${nodeInfo.access_key}:user:all`),
+        cookie: generateCookie('packages', userInfo.name, userInfo.email),
+        create_dir: true,
+        target_rate_kbps: 100000,
+        tags: {
+            aspera: {
+                app: 'packages',
+                files: {
+                    node_id: nodeInfo.id,
+                    package_id: packageInfo.id,
+                    package_name: packageInfo.name,
+                    package_operation: 'upload',
+                    files_transfer_action: 'upload_package',
+                    workspace_name: workspaceInfo.name,
+                    workspace_id: workspaceInfo.id,
+                },
+                node: {
+                    access_key: nodeInfo.access_key,
+                    file_id: packageInfo.contents_file_id,
+                },
+                usage_id: `aspera.files.workspace.${workspaceInfo.id}`,
+                xfer_retry: 3600,
+            },
+        },
+    };
+    if (TRANSFER_SESSIONS !== 1) {
+        tSpec.multi_session = TRANSFER_SESSIONS;
+        tSpec.multi_session_threshold = MULTI_SESSION_THRESHOLD;
+    }
+    config.addSources(tSpec, 'paths');
+
     logger.info('Uploading files');
     await transferClient.startTransferAndWait(tSpec);
 } finally {

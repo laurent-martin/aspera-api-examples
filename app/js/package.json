@@ -1,19 +1,23 @@
 {
-  "name": "sample",
+  "name": "aspera-api-examples",
   "version": "1.0.0",
   "private": true,
   "type": "module",
   "engines": {
-    "node": ">=20"
+    "node": ">=22.19"
   },
   "dependencies": {
-    "@grpc/grpc-js": "^1.14.5",
+    "@grpc/grpc-js": "^1.14.7",
     "@grpc/proto-loader": "^0.8.1",
-    "js-yaml": "^5.4.2",
+    "js-yaml": "^5.6.1",
     "jsonwebtoken": "^9.0.3",
-    "ky": "^2.1.0",
-    "ssh2": "^1.17.0",
-    "undici": "^8.11.2",
+    "undici": "^8.14.1",
     "winston": "^3.19.0"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "eslint": "^10.17.0",
+    "globals": "^17.15.1",
+    "prettier": "^3.10.3"
   }
 }

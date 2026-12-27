@@ -1,40 +1,41 @@
 #!/usr/bin/env node
-// laurent.martin.aspera@fr.ibm.com
-import { TransferClient } from '../utils/transfer_client.js';
+/**
+ * HSTS: upload files with SSH credentials, and a transfer spec V2.
+ */
 import { Configuration, logger } from '../utils/configuration.js';
+import { TransferClient } from '../utils/transfer_client.js';
+
+// port of SSH on an HSTS, if not specified in the URL
+const SSH_DEFAULT_PORT = 33001;
 
 const config = new Configuration();
 const transferClient = new TransferClient(config);
 
-// get destination server from example config
-const server_url = new URL(config.getParam('server','url'))
-if (server_url.protocol !== 'ssh:') throw new Error(`Expecting SSH URL: ${server_url}`)
-
-// create transfer spec version 2
-const transferSpecV2 = {
-	direction: 'send',
-	remote_host: server_url.hostname,
-	session_initiation: {
-		ssh: {
-			ssh_port: parseInt(server_url.port),
-			remote_user: config.getParam('server','username'),
-			remote_password: config.getParam('server','password')
-		}
-	},
-	security: {
-		cipher: 'aes-256'
-	},
-	assets: {
-		destination_root: config.getParam('server','folder_upload'),
-		paths: []
-	}
-}
-
-config.addSources(transferSpecV2, 'assets.paths')
-
 try {
-	logger.info('Uploading files');
-	await transferClient.startTransferAndWait(transferSpecV2);
+    const serverUrl = new URL(config.param('server', 'url'));
+    if (serverUrl.protocol !== 'ssh:') {
+        throw new Error(`Expecting SSH URL: ${serverUrl.href}`);
+    }
+
+    // `direction` is relative to the client: `send` is an upload, `receive` is a download
+    const tSpec = {
+        direction: 'send',
+        remote_host: serverUrl.hostname,
+        session_initiation: {
+            ssh: {
+                ssh_port: Number(serverUrl.port) || SSH_DEFAULT_PORT,
+                remote_user: config.param('server', 'username'),
+                remote_password: config.param('server', 'password'),
+            },
+        },
+        assets: {
+            destination_root: config.param('server', 'folder_upload'),
+        },
+    };
+    config.addSources(tSpec, 'assets.paths');
+
+    logger.info('Uploading files');
+    await transferClient.startTransferAndWait(tSpec);
 } finally {
-	await transferClient.shutdown();
+    await transferClient.shutdown();
 }
