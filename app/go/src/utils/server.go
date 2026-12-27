@@ -23,10 +23,8 @@ import (
 )
 
 const (
-	// command of the server that executes the file operations, and version of its protocol
-	ascmdCommand = "ascmd -V2"
-	// first command of the protocol
-	ascmdSessionInit = "session_init --protocol=2"
+	// command of the server that executes the file operations
+	ascmdCommand = "ascmd"
 	// max wait time for the connection to the server
 	sshConnectTimeout = 10 * time.Second
 )
@@ -39,8 +37,9 @@ const (
 	tagError   = 4
 	tagInfo    = 5
 	tagSuccess = 6
-	tagMounts  = 8
-	tagMd5sum  = 9
+	// 7 is the end of the session: ascmd exits without sending it
+	tagMounts = 8
+	tagMd5sum = 9
 )
 
 // ServerInfo is the information about the server.
@@ -121,11 +120,17 @@ type tlvItem struct {
 
 // NewAsCmdLocal starts ascmd on this computer.
 //
+// Parameters:
+//   - protocol: version of the protocol: 1 or 2
+//
 // Returns: ascmd client
-func NewAsCmdLocal() (*AsCmd, error) {
-	command := strings.Fields(ascmdCommand)
-	process := exec.Command(command[0], command[1:]...)
-	// this variable is set in an SSH session: here, ascmd is not started by SSH
+func NewAsCmdLocal(protocol int) (*AsCmd, error) {
+	args, err := ascmdArguments(protocol)
+	if err != nil {
+		return nil, err
+	}
+	process := exec.Command(ascmdCommand, args...)
+	// ascmd exits if this variable of SSH sessions is not set: it can be empty
 	process.Env = append(os.Environ(), "SSH_CLIENT=")
 	stdin, err := process.StdinPipe()
 	if err != nil {
@@ -138,7 +143,7 @@ func NewAsCmdLocal() (*AsCmd, error) {
 	if err := process.Start(); err != nil {
 		return nil, fmt.Errorf("Failed to start ascmd: %w", err)
 	}
-	return newAsCmd(stdin, stdout, process.Wait, ascmdSessionInit)
+	return newAsCmd(stdin, stdout, process.Wait, "", protocol)
 }
 
 // NewAsCmdRemote starts ascmd on the server, through SSH.
@@ -148,9 +153,14 @@ func NewAsCmdLocal() (*AsCmd, error) {
 //   - port: SSH port
 //   - username: transfer user
 //   - password: password of the user
+//   - protocol: version of the protocol: 1 or 2
 //
 // Returns: ascmd client
-func NewAsCmdRemote(host string, port int, username, password string) (*AsCmd, error) {
+func NewAsCmdRemote(host string, port int, username, password string, protocol int) (*AsCmd, error) {
+	args, err := ascmdArguments(protocol)
+	if err != nil {
+		return nil, err
+	}
 	connection, err := ssh.Dial("tcp", net.JoinHostPort(host, strconv.Itoa(port)), &ssh.ClientConfig{
 		User: username,
 		Auth: []ssh.AuthMethod{ssh.Password(password)},
@@ -161,7 +171,7 @@ func NewAsCmdRemote(host string, port int, username, password string) (*AsCmd, e
 	if err != nil {
 		return nil, fmt.Errorf("Failed to connect to server: %w", err)
 	}
-	client, err := startRemote(connection, host)
+	client, err := startRemote(connection, strings.Join(append([]string{ascmdCommand}, args...), " "), host, protocol)
 	if err != nil {
 		connection.Close()
 		return nil, err
@@ -173,10 +183,12 @@ func NewAsCmdRemote(host string, port int, username, password string) (*AsCmd, e
 //
 // Parameters:
 //   - connection: SSH connection to the server, closed at the end of ascmd
+//   - command: command that starts ascmd
 //   - host: address of the server
+//   - protocol: version of the protocol: 1 or 2
 //
 // Returns: ascmd client
-func startRemote(connection *ssh.Client, host string) (*AsCmd, error) {
+func startRemote(connection *ssh.Client, command, host string, protocol int) (*AsCmd, error) {
 	session, err := connection.NewSession()
 	if err != nil {
 		return nil, err
@@ -189,15 +201,31 @@ func startRemote(connection *ssh.Client, host string) (*AsCmd, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := session.Start(ascmdCommand); err != nil {
+	if err := session.Start(command); err != nil {
 		return nil, fmt.Errorf("Failed to start ascmd: %w", err)
 	}
 	wait := func() error {
 		defer connection.Close()
 		return session.Wait()
 	}
-	// `--host`: to traverse a proxy
-	return newAsCmd(stdin, stdout, wait, fmt.Sprintf("%s --host=%s", ascmdSessionInit, host))
+	return newAsCmd(stdin, stdout, wait, host, protocol)
+}
+
+// ascmdArguments gets the arguments of ascmd for a version of the protocol.
+//
+// Parameters:
+//   - protocol: version of the protocol: 1 or 2
+//
+// Returns: arguments of the command line
+func ascmdArguments(protocol int) ([]string, error) {
+	switch protocol {
+	case 1:
+		return nil, nil
+	case 2:
+		return []string{"-V2"}, nil
+	default:
+		return nil, fmt.Errorf("Unsupported ascmd version: %d", protocol)
+	}
 }
 
 // newAsCmd creates a client of ascmd, and starts the protocol.
@@ -206,12 +234,15 @@ func startRemote(connection *ssh.Client, host string) (*AsCmd, error) {
 //   - stdin: input of ascmd
 //   - stdout: output of ascmd
 //   - wait: function that waits for the end of ascmd
-//   - sessionInit: first command
+//   - host: address of the server, to traverse a proxy, or empty
+//   - protocol: version of the protocol: 1 or 2
 //
 // Returns: ascmd client
-func newAsCmd(stdin io.WriteCloser, stdout io.Reader, wait func() error, sessionInit string) (*AsCmd, error) {
+func newAsCmd(
+	stdin io.WriteCloser, stdout io.Reader, wait func() error, host string, protocol int,
+) (*AsCmd, error) {
 	client := &AsCmd{stdin: stdin, stdout: bufio.NewReader(stdout), wait: wait}
-	if _, err := client.execute(sessionInit, nil, tagInfo); err != nil {
+	if err := client.initSession(host, protocol); err != nil {
 		// do not leave ascmd running
 		client.Terminate()
 		return nil, err
@@ -219,11 +250,32 @@ func newAsCmd(stdin io.WriteCloser, stdout io.Reader, wait func() error, session
 	return client, nil
 }
 
+// initSession starts the protocol.
+//
+// Parameters:
+//   - host: address of the server, to traverse a proxy, or empty
+//   - protocol: version of the protocol: 1 or 2
+func (a *AsCmd) initSession(host string, protocol int) error {
+	// version 1 has no command to start the session
+	if protocol != 1 {
+		command := fmt.Sprintf("session_init --protocol=%d", protocol)
+		if host != "" {
+			command += " --host=" + host
+		}
+		if err := a.sendCommand(command); err != nil {
+			return err
+		}
+	}
+	// ascmd sends the information about the server when the session starts
+	_, err := a.readResult(tagInfo)
+	return err
+}
+
 // Terminate terminates ascmd with the command `as_exit`, and closes the connection.
 func (a *AsCmd) Terminate() {
 	// if the command cannot be sent, ascmd ends when its input is closed
 	if err := a.sendCommand("exit"); err != nil {
-		slog.Warn(fmt.Sprintf("Failed to send command: %s", err))
+		slog.Warn(err.Error())
 	}
 	a.stdin.Close()
 	if err := a.wait(); err != nil {
@@ -241,7 +293,8 @@ func (a *AsCmd) Info() (*ServerInfo, error) {
 	if err != nil {
 		return nil, err
 	}
-	info := &ServerInfo{}
+	// version 1 of the protocol does not send its number
+	info := &ServerInfo{Protocol: 1}
 	return info, decodeFields(result.value,
 		&info.Platform, &info.Version, &info.Lang, &info.Territory, &info.Codeset, &info.LcCtype, &info.LcNumeric,
 		&info.LcTime, &info.LcAll, &info.Dev, &info.BrowseCaps, &info.Protocol)
@@ -394,8 +447,18 @@ func (a *AsCmd) execute(command string, args []string, expectedTags ...uint8) (t
 		command += " " + quoteArgument(arg)
 	}
 	if err := a.sendCommand(command); err != nil {
-		return tlvItem{}, fmt.Errorf("Failed to send command: %w", err)
+		return tlvItem{}, err
 	}
+	return a.readResult(expectedTags...)
+}
+
+// readResult reads the result of a command, and returns an error if the command failed.
+//
+// Parameters:
+//   - expectedTags: possible tags of the result
+//
+// Returns: result of the command
+func (a *AsCmd) readResult(expectedTags ...uint8) (tlvItem, error) {
 	result, err := readItem(a.stdout)
 	if err != nil {
 		return tlvItem{}, fmt.Errorf("Failed to read result: %w", err)
@@ -420,8 +483,10 @@ func (a *AsCmd) execute(command string, args []string, expectedTags ...uint8) (t
 //   - command: command, without `as_` prefix
 func (a *AsCmd) sendCommand(command string) error {
 	LogDump("Ascmd command", "as_"+command)
-	_, err := fmt.Fprintf(a.stdin, "as_%s\n", command)
-	return err
+	if _, err := fmt.Fprintf(a.stdin, "as_%s\n", command); err != nil {
+		return fmt.Errorf("Failed to send command: %w", err)
+	}
+	return nil
 }
 
 // quoteArgument quotes an argument of a command.

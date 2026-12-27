@@ -18,6 +18,12 @@ import (
 // port of SSH on an HSTS, if not specified in the URL
 const sshDefaultPort = 33001
 
+// versions of the protocol of ascmd: both are supported, locally and on the server
+const (
+	localProtocol  = 1
+	remoteProtocol = 2
+)
+
 // executeCommands executes file operations with ascmd.
 //
 // Parameters:
@@ -93,7 +99,7 @@ func executeLocal(config *utils.Configuration) error {
 		return err
 	}
 	slog.Info("Starting local ascmd")
-	ascmd, err := utils.NewAsCmdLocal()
+	ascmd, err := utils.NewAsCmdLocal(localProtocol)
 	if err != nil {
 		return err
 	}
@@ -122,7 +128,8 @@ func executeRemote(config *utils.Configuration) error {
 		return err
 	}
 	slog.Info("Starting remote ascmd")
-	ascmd, err := utils.NewAsCmdRemote(serverURL.Hostname(), sshPort, server["username"], server["password"])
+	ascmd, err := utils.NewAsCmdRemote(
+		serverURL.Hostname(), sshPort, server["username"], server["password"], remoteProtocol)
 	if err != nil {
 		return err
 	}

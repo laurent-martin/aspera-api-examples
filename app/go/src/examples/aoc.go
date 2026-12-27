@@ -135,10 +135,11 @@ func run() error {
 		ContentsFileID string `json:"contents_file_id"`
 	}
 	if err := aocAPI.Create("packages", map[string]any{
-		"workspace_id":       workspaceInfo.ID,
-		"recipients":         []map[string]string{{"id": dropboxInfo.ID, "type": "dropbox"}},
-		"name":               packageName,
-		"note":               "My package note",
+		"workspace_id": workspaceInfo.ID,
+		"recipients":   []map[string]string{{"id": dropboxInfo.ID, "type": "dropbox"}},
+		"name":         packageName,
+		"note":         "My package note",
+		// these two parameters can also be set later, with PUT packages/<id>
 		"sent":               true,
 		"transfers_expected": transferSessions,
 	}, nil, &packageInfo); err != nil {

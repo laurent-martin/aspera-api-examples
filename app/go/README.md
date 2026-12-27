@@ -58,7 +58,7 @@ the check ST1005 is disabled in [`staticcheck.conf`](staticcheck.conf).
 ## Remote commands
 
 The sample `server_cmd` executes file operations with `ascmd` ([`src/utils/server.go`](src/utils/server.go)),
-first on this computer, then on the server:
+first on this computer (version 1 of its protocol), then on the server (version 2):
 
 - `ascmd` must be in the `PATH` of this computer
 - section `local` of the configuration file: `file` is an existing file, and `folder` is a folder where files are created and deleted

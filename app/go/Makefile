@@ -1,5 +1,5 @@
 DIR_TOP=$(realpath ../..)/
-TEST_CASES=minimal server server_v2 server_cmd node node_v2 shares faspex5 faspex5_remote aoc
+TEST_CASES=minimal server server_v2 server_download server_paths node node_v2 shares shares_download faspex5 faspex5_remote aoc aoc_files server_cmd
 include $(DIR_TOP)common.mak
 # location of sample code
 SRC=src/

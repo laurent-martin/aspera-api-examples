@@ -216,6 +216,11 @@ func TestQuoteArgument(t *testing.T) {
 	}
 }
 
+func TestUnsupportedAscmdVersion(t *testing.T) {
+	_, err := NewAsCmdLocal(3)
+	check(t, vector{Error: "Unsupported ascmd version: 3"}, nil, err)
+}
+
 func TestDecodeFields(t *testing.T) {
 	// field 1: string, field 2: 32-bit integer
 	data := append([]byte{1, 0, 0, 0, 3, 'a', 'b', 0, 2, 0, 0, 0, 4}, binary.BigEndian.AppendUint32(nil, 258)...)

@@ -44,6 +44,8 @@ func run() error {
 
 	// `direction` is relative to the client: `send` is an upload, `receive` is a download
 	tSpec := map[string]any{
+		// optional: title of the transfer
+		"title":       "Sample transfer",
 		"direction":   "send",
 		"remote_host": serverURL.Hostname(),
 		"session_initiation": map[string]any{
@@ -53,6 +55,8 @@ func run() error {
 				"remote_password": server["password"],
 			},
 		},
+		// optional: cipher of the transfer
+		"security": map[string]any{"cipher": "aes-256"},
 		"assets": map[string]any{
 			"destination_root": server["folder_upload"],
 		},
