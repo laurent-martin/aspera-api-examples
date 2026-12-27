@@ -81,6 +81,7 @@ begin
       'recipients' => [{ 'id' => dropbox_info['id'], 'type' => 'dropbox' }],
       'name' => PACKAGE_NAME,
       'note' => 'My package note',
+      # these two parameters can also be set later, with PUT packages/<id>
       'sent' => true,
       'transfers_expected' => TRANSFER_SESSIONS
     }

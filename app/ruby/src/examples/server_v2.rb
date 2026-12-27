@@ -20,6 +20,8 @@ begin
 
   # `direction` is relative to the client: `send` is an upload, `receive` is a download
   t_spec = {
+    # optional: title of the transfer
+    'title' => 'Sample transfer',
     'direction' => 'send',
     'remote_host' => server_url.hostname,
     'session_initiation' => {
