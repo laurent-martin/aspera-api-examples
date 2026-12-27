@@ -1,34 +1,36 @@
 #!/usr/bin/env ruby
 # frozen_string_literal: true
 
-# Example: transfer a file using one of the provided transfer agents
+# HSTS: upload files with SSH credentials, and a transfer spec V1.
+
+require 'uri'
 
 require_relative '../utils/configuration'
 require_relative '../utils/transfer_client'
 
-# Initialize configuration
-config = Utils::Configuration.instance
+# port of SSH on an HSTS, if not specified in the URL
+SSH_DEFAULT_PORT = 33_001
 
-# Initialize transfer client
-transfer_client = Utils::TransferClient.new(config).startup
+config = Utils::Configuration.new
+transfer_client = Utils::TransferClient.new(config)
 
 begin
-  ##############################################################
-  # Download using SSH credentials
-  server_uri = URI.parse(config.param('server', 'url'))
-  # Manually build transfer spec (v1)
-  transfer_spec = {
-    'remote_host' => server_uri.host,
-    'ssh_port' => server_uri.port,
+  server_url = URI.parse(config.param('server', 'url'))
+  raise ArgumentError, "Expecting SSH URL: #{server_url}" if server_url.scheme != 'ssh'
+
+  # `direction` is relative to the client: `send` is an upload, `receive` is a download
+  t_spec = {
+    'direction' => 'send',
+    'remote_host' => server_url.hostname,
+    'ssh_port' => server_url.port || SSH_DEFAULT_PORT,
     'remote_user' => config.param('server', 'username'),
     'remote_password' => config.param('server', 'password'),
-    'direction' => 'receive',
-    'destination_root' => Dir.tmpdir,
-    'paths' => [{ 'source' => config.param('server', 'file_download') }]
+    'destination_root' => config.param('server', 'folder_upload')
   }
-  # Start transfer
-  config.logger.info('Downloading file')
-  transfer_client.start_transfer_and_wait(transfer_spec)
+  config.add_sources(t_spec, 'paths')
+
+  Utils.log.info('Uploading files')
+  transfer_client.start_transfer_and_wait(t_spec)
 ensure
   transfer_client.shutdown
 end

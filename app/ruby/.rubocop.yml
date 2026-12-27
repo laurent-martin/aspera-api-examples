@@ -1,0 +1,18 @@
+AllCops:
+  TargetRubyVersion: 3.3
+  NewCops: enable
+  SuggestExtensions: false
+  Exclude:
+    # generated code
+    - src/grpc_aspera/**/*
+
+Layout/LineLength:
+  Max: 120
+
+# samples are read from top to bottom: no split only to reduce the size
+Metrics:
+  Enabled: false
+
+# same names as in the other languages: set_auth_basic, set_auth_bearer...
+Naming/AccessorMethodName:
+  Enabled: false

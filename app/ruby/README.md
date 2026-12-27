@@ -1,7 +1,34 @@
 # Ruby examples
 
-Examples use the `rest-client` gem for REST calls, and the `grpc` gem for the Transfer Daemon:
+Samples use `net/http` (standard library) for REST calls, and the gem `grpc` for the Transfer Daemon:
 refer to the [`Gemfile`](Gemfile).
+
+## Requirements
+
+- GNU make
+- Ruby 3.3 or newer, with Bundler: on Windows, <https://rubyinstaller.org/>
+
+`make` installs the gems with `bundle install`,
+and generates the gRPC stub code from `transferd.proto` with `grpc-tools`, in `src/grpc_aspera`.
+
+To use the stub code provided in the SDK instead, comment out the line `RB_GRPC_SDK_DIR=` in the [`Makefile`](Makefile).
+
+## Run the samples
+
+First, create the [configuration file](../../README.md#configuration-file).
+Then, in this folder:
+
+```bash
+make list             # names of the samples
+make .tested/server   # run one sample
+make                  # run all samples
+```
+
+To check the code, without server nor configuration file:
+
+```bash
+make build test lint
+```
 
 ## Run a sample manually
 
@@ -11,7 +38,7 @@ this downloads the SDK, installs the dependencies, and generates the gRPC stub c
 Then, in this folder:
 
 ```bash
-bundle exec src/examples/faspex5.rb /path/to/file
+bundle exec ruby src/examples/faspex5.rb /path/to/file
 ```
 
 Arguments are the files to transfer.

@@ -1,52 +1,53 @@
 DIR_TOP=$(realpath ../..)/
+TEST_CASES=minimal server server_v2 node node_v2 shares faspex5 faspex5_remote aoc
 include $(DIR_TOP)common.mak
-TEST_CASES=minimal node node_v2 faspex5 server aoc
-# End of support: faspex4 
-SRC=./src/
+# location of sample code
+SRC=src/
 EXAMPLES=$(SRC)examples/
-COMMON_SRC=$(SRC)utils/configuration.rb $(SRC)utils/transfer_client.rb $(SRC)utils/rest.rb
-# folder where grpc source code will be generated
-RB_GRPC_GEN_DIR=$(SRC)
-# ruby grpc source code files, generated from proto file, also present in SDK
-RB_GRPC_SDK_SRCS=transferd_pb.rb transferd_services_pb.rb
-# location of pre-generated protobuf/grpc sources provided in SDK
-RB_GRPC_SDK_DIR=$(SDK_DIR_EXAMPLES)ruby/
-# comment out this line to use generated grpc source code from SDK
+# folder of the gRPC stub code
+RB_GRPC_GEN_DIR=$(SRC)grpc_aspera/
+RB_GRPC_SRCS=$(addprefix $(RB_GRPC_GEN_DIR),transferd_pb.rb transferd_services_pb.rb)
+# stub code provided in the SDK
+RB_GRPC_SDK_DIR=$(SDK_DIR_EXAMPLES)ruby/lib/
+# comment out this line to use the stub code provided in the SDK, instead of generating it
 RB_GRPC_SDK_DIR=
-# ruby grpc source code files used by sample code with full path
-RB_FILES_GRPC = $(foreach item,$(RB_GRPC_SDK_SRCS),$(RB_GRPC_GEN_DIR)$(item))
 # flag: gems installed with the versions of Gemfile.lock
 GEMS_FLAG=.gems_installed
+# Run all samples
 all:: $(TEST_FLAGS)
-$(DIR_TESTED_FLAG)%: $(GBL_FILE_SAMPLE) $(FILES_RUNTIME) $(GEMS_FLAG) $(RB_FILES_GRPC) $(COMMON_SRC) $(EXAMPLES)%.rb
-	@echo "== Test: $(notdir $@) ==========================="
-	bundle exec $(EXAMPLES)$(notdir $@).rb $(GBL_FILE_SAMPLE)
-	@sleep 2
-	@mkdir -p $(DIR_TESTED_FLAG)
-	@touch $@
-build:: $(GEMS_FLAG) $(RB_FILES_GRPC)
-	for f in $(EXAMPLES)*.rb $(SRC)utils/*.rb; do ruby -c $$f > /dev/null || exit 1; done
+# Run one sample
+$(DIR_TESTED_FLAG)%: $(EXAMPLES)%.rb $(wildcard $(SRC)utils/*.rb) $(RB_GRPC_SRCS) $(GBL_FILE_SAMPLE) $(FILES_RUNTIME)
+	$(SAMPLE_BEGIN)
+	bundle exec ruby $< $(GBL_FILE_SAMPLE)
+	$(SAMPLE_END)
+build:: $(RB_GRPC_SRCS)
+	set -e; for f in $(SRC)utils/*.rb $(EXAMPLES)*.rb; do bundle exec ruby -c $$f > /dev/null; done
+test:: $(RB_GRPC_SRCS)
+	DIR_TOP=$(DIR_TEST_DATA) bundle exec ruby test/test_utils.rb
+lint:: $(GEMS_FLAG)
+	bundle exec rubocop
+format:: $(GEMS_FLAG)
+	bundle exec rubocop --autocorrect
+# install the dependencies
 $(GEMS_FLAG): Gemfile Gemfile.lock
 	bundle install
 	@touch $@
 ifeq ($(RB_GRPC_SDK_DIR),)
-# generate gRPC source code from proto file
-# see https://grpc.io/docs/languages/ruby/quickstart/
-$(RB_FILES_GRPC): $(SDK_FILE_PROTO) $(GEMS_FLAG)
-	@printf "\e[5mGenerating stub code from $(SDK_FILE_PROTO)\e[0m\n"
+# generate the stub code: https://grpc.io/docs/languages/ruby/quickstart/
+$(RB_GRPC_SRCS): $(SDK_FILE_PROTO) $(GEMS_FLAG)
+	@echo "Generating stub code from $(SDK_FILE_PROTO)"
 	mkdir -p $(RB_GRPC_GEN_DIR)
-	bundle exec grpc_tools_ruby_protoc\
-	  --grpc_out=$(RB_GRPC_GEN_DIR)\
-	  --ruby_out=$(RB_GRPC_GEN_DIR)\
-	  --proto_path=$(dir $(SDK_FILE_PROTO))\
+	bundle exec grpc_tools_ruby_protoc \
+	  --ruby_out=$(RB_GRPC_GEN_DIR) \
+	  --grpc_out=$(RB_GRPC_GEN_DIR) \
+	  --proto_path=$(dir $(SDK_FILE_PROTO)) \
 	  $(SDK_FILE_PROTO)
 else
-# copy grpc source code from SDK
-$(RB_FILES_GRPC): $(FILES_RUNTIME)
-	@printf "\e[5mCopying stub code from pre-compiled proto file in SDK\e[0m\n"
+# copy the stub code from the SDK
+$(RB_GRPC_SRCS): $(SDK_FILE_PROTO) $(GEMS_FLAG)
+	@echo "Copying stub code from $(RB_GRPC_SDK_DIR)"
 	mkdir -p $(RB_GRPC_GEN_DIR)
-	cp $(foreach item,$(RB_GRPC_SDK_SRCS),$(RB_GRPC_SDK_DIR)$(item)) $(RB_GRPC_GEN_DIR)
+	cp $(addprefix $(RB_GRPC_SDK_DIR),$(notdir $(RB_GRPC_SRCS))) $(RB_GRPC_GEN_DIR)
 endif
-clean::
-	rm -f $(GEMS_FLAG)
-	rm -f $(RB_FILES_GRPC)
+clobber::
+	rm -fr $(GEMS_FLAG) $(RB_GRPC_GEN_DIR)

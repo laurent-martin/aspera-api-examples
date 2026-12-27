@@ -1,20 +1,25 @@
 # frozen_string_literal: true
 
-require 'json'
-require 'logger'
-require 'fileutils'
-require 'securerandom'
-require 'tmpdir'
-require 'open3'
-require 'grpc'
-require 'uri'
-require_relative '../transferd_services_pb'
+# Client of the Aspera Transfer Daemon (transferd): start the daemon, start transfers and wait for their end.
 
+require 'fileutils'
+require 'grpc'
+require 'json'
+require 'timeout'
+require 'tmpdir'
+require 'uri'
+
+# stub code generated from transferd.proto
+$LOAD_PATH.unshift(File.expand_path('../grpc_aspera', __dir__))
+require 'transferd_services_pb'
+
+require_relative 'configuration'
+
+# Helper classes and functions of the samples.
 module Utils
   # Client of the Aspera Transfer Daemon (transferd): start the daemon, start transfers and wait for their end.
   class TransferClient
     ASCP_LOG_FILE = 'aspera-scp-transfer.log'
-    DEBUG_HTTP = false
     # default port of transferd if not specified in URL
     TRANSFERD_DEFAULT_PORT = 55_002
     # max wait time for the daemon to write its port file
@@ -23,97 +28,105 @@ module Utils
     CONNECT_TIMEOUT_SEC = 5
     # max wait time for the daemon to stop gracefully
     SHUTDOWN_TIMEOUT_SEC = 10
+    # time between two checks of the port file
+    POLL_INTERVAL_SEC = 0.2
     # extension of the port file, written in `runtime_dir` with port 0: `transferd.<port>.optport`
     PORT_FILE_EXTENSION = '.optport'
+    # log levels of ascp in the configuration of the daemon
+    ASCP_LEVELS = { 'info' => 0, 'debug' => 1, 'trace' => 2 }.freeze
 
     # Create a transfer client.
+    #
     # @param config [Configuration] configuration of the samples
     def initialize(config)
       @config = config
-      sdk_url = URI.parse(@config.param('trsdk', 'url'))
-      @server_address = sdk_url.host
-      @server_port = sdk_url.port || TRANSFERD_DEFAULT_PORT
-      @transfer_daemon_process = nil
+      daemon_url = URI.parse(config.param('trsdk', 'url'))
+      @server_address = daemon_url.hostname
+      # port 0: the daemon chooses a free port
+      @configured_port = daemon_url.port || TRANSFERD_DEFAULT_PORT
+      @server_port = @configured_port
+      # process id of the daemon
+      @daemon_process = nil
       @transfer_service = nil
-      @daemon_name = File.basename(@config.get_path('sdk_daemon'))
+      @daemon_name = File.basename(config.get_path('sdk_daemon'))
       # folder of the configuration, output and logs of the daemon: a new one for each start
       @daemon_folder = nil
       @daemon_log = nil
       # `runtime_dir` of the daemon, where it writes its port file: only with port 0
       @runtime_dir = nil
-      @logger = config.logger
     end
 
     # Create the configuration file of the daemon.
+    #
     # See: https://developer.ibm.com/apis/catalog/aspera--aspera-transfer-sdk/Configuration%20File
+    #
     # @param conf_file [String] path of the configuration file
     # @return [void]
     def create_config_file(conf_file)
       config_info = {
         'address' => @server_address,
-        'port' => @server_port,
+        'port' => @configured_port,
         'log_directory' => @daemon_folder,
         'log_level' => @config.param('trsdk', 'level'),
         'fasp_runtime' => {
           'use_embedded' => true,
           'log' => {
             'dir' => @daemon_folder,
-            'level' => ascp_level(@config.param('trsdk', 'ascp_level'))
+            'level' => Utils.ascp_level(@config.param('trsdk', 'ascp_level'))
           }
         }
       }
       config_info['runtime_dir'] = @runtime_dir unless @runtime_dir.nil?
-      File.write(conf_file, JSON.pretty_generate(config_info))
+      File.write(conf_file, JSON.generate(config_info), encoding: 'UTF-8')
     end
 
     # Start the daemon, with its configuration, output and logs in a new folder of the log folder.
+    #
     # @return [void]
     def start_daemon
       # samples run at the same time do not share files
       @daemon_folder = Dir.mktmpdir("#{@daemon_name}.", @config.log_folder)
       file_base = File.join(@daemon_folder, @daemon_name)
       conf_file = "#{file_base}.conf"
-      out_file  = "#{file_base}.out"
-      err_file  = "#{file_base}.err"
+      out_file = "#{file_base}.out"
+      err_file = "#{file_base}.err"
       @daemon_log = "#{file_base}.log"
-      if @server_port.zero?
+      if @configured_port.zero?
         # the daemon writes its port file in this folder: of this daemon only, readable only by the user
         @runtime_dir = File.join(@daemon_folder, 'run')
         Dir.mkdir(@runtime_dir, 0o700)
       end
-
       command = [@config.get_path('sdk_daemon'), '--config', conf_file]
-
-      Configuration.log_dump('Daemon command', command.join(' '))
-      Configuration.log_dump('Daemon out', out_file)
-      Configuration.log_dump('Daemon err', err_file)
-      Configuration.log_dump('Daemon log', @daemon_log)
-      Configuration.log_dump('Ascp log', File.join(@daemon_folder, ASCP_LOG_FILE))
-
+      Utils.log_dump('Daemon command', command.join(' '))
+      Utils.log_dump('Daemon out', out_file)
+      Utils.log_dump('Daemon err', err_file)
+      Utils.log_dump('Daemon log', @daemon_log)
+      Utils.log_dump('Ascp log', File.join(@daemon_folder, ASCP_LOG_FILE))
       create_config_file(conf_file)
-      @logger.info('Starting daemon')
-
-      @transfer_daemon_process = Process.spawn(*command, out: out_file, err: err_file)
+      Utils.log.info('Starting daemon')
+      begin
+        @daemon_process = Process.spawn(*command, out: out_file, err: err_file)
+      rescue SystemCallError => e
+        raise "Failed to start daemon: #{e.message}"
+      end
       wait_daemon_listening
     end
 
     # Wait for the daemon to listen, and get the port if dynamically allocated (port 0).
+    #
     # With port 0, the daemon writes its port in a file of its `runtime_dir` once it listens.
     # This requires transferd 1.1.7 or later.
+    #
     # @return [void]
     def wait_daemon_listening
+      # fixed port: readiness is checked on connection
+      return unless @configured_port.zero?
+
       deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + STARTUP_TIMEOUT_SEC
       loop do
-        _, status = Process.wait2(@transfer_daemon_process, Process::WNOHANG)
-        if status
-          @transfer_daemon_process = nil
-          raise "Daemon exited with code #{status.exitstatus}, see log: #{@daemon_log}"
-        end
-        # fixed port: readiness is checked on connection
-        return unless @server_port.zero?
-
-        port = read_port_file(@runtime_dir)
-        if port
+        check_daemon_running
+        port = Utils.read_port_file(@runtime_dir)
+        unless port.nil?
           @server_port = port
           return
         end
@@ -121,184 +134,200 @@ module Utils
           raise "Port file not found in #{@runtime_dir}: transferd 1.1.7 or later is required"
         end
 
-        sleep 0.2
+        sleep(POLL_INTERVAL_SEC)
       end
     end
 
-    # Read the port of the daemon in its port file `transferd.<port>.optport`, in its `runtime_dir`.
-    # The daemon creates the file, then writes the port: an empty file is not ready yet.
-    # @param runtime_dir [String] `runtime_dir` of the daemon
-    # @return [Integer, nil] port, or none if not written (yet)
-    def read_port_file(runtime_dir)
-      port_files = Dir.children(runtime_dir).select { |name| name.end_with?(PORT_FILE_EXTENSION) }
-                      .map { |name| File.join(runtime_dir, name) }
-      return nil if port_files.empty?
-      raise "Several port files in #{runtime_dir}" if port_files.length > 1
+    # Raise an exception if the daemon exited.
+    #
+    # @return [void]
+    def check_daemon_running
+      _, status = Process.wait2(@daemon_process, Process::WNOHANG)
+      return if status.nil?
 
-      content = File.read(port_files.first)
-      return nil if content.empty?
-      raise "No port in file #{port_files.first}" unless content.match?(/\A[0-9]+\z/)
-
-      content.to_i
+      @daemon_process = nil
+      # no exit code if the daemon was stopped by a signal
+      raise "Daemon exited with code #{status.exitstatus || -status.termsig}, see log: #{@daemon_log}"
     end
 
-    # Connect to the daemon.
+    # Connect to the daemon, and check that it answers.
+    #
     # @return [void]
     def connect_to_daemon
       channel_address = "#{@server_address}:#{@server_port}"
-
-      deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + CONNECT_TIMEOUT_SEC
-      transfer_service = ::Transferd::Api::TransferService::Stub.new(channel_address, :this_channel_is_insecure)
+      service = Transferd::Api::TransferService::Stub.new(channel_address, :this_channel_is_insecure)
+      deadline = Time.now + CONNECT_TIMEOUT_SEC
       begin
-        # Initiate actual connection (retry until the daemon listens)
-        transfer_service.get_info(::Transferd::Api::InstanceInfoRequest.new)
+        service.get_info(Transferd::Api::InstanceInfoRequest.new, deadline: deadline)
       rescue GRPC::BadStatus => e
-        if e.is_a?(GRPC::Unavailable) && Process.clock_gettime(Process::CLOCK_MONOTONIC) < deadline
-          sleep 0.2
-          retry
-        end
-        raise "Failed to connect to daemon: #{channel_address}"
-      end
+        check_daemon_running
+        # Unavailable: the daemon does not listen yet
+        retry_possible = e.is_a?(GRPC::Unavailable) && Time.now < deadline
+        raise "Failed to connect to daemon: #{channel_address}" unless retry_possible
 
-      @transfer_service = transfer_service
-      @logger.info("Connected to daemon: #{channel_address}")
+        sleep(POLL_INTERVAL_SEC)
+        retry
+      end
+      # with a fixed port, another daemon may already use the port: then ours exited
+      check_daemon_running
+      @transfer_service = service
+      Utils.log.info("Connected to daemon: #{channel_address}")
     end
 
     # Start the daemon and connect to it, if not already done.
-    # @return [TransferClient] this transfer client
+    #
+    # @return [void]
     def startup
-      if @transfer_service.nil?
-        begin
-          start_daemon
-          connect_to_daemon
-        rescue StandardError
-          # do not leave the daemon running
-          shutdown
-          raise
-        end
+      return unless @transfer_service.nil?
+
+      begin
+        start_daemon
+        connect_to_daemon
+      rescue StandardError
+        # do not leave the daemon running
+        shutdown
+        raise
       end
-      self
     end
 
-    # Stop the daemon, if it was started: send SIGINT, and kill it if it does not stop in time.
-    # Then delete its `runtime_dir`: a killed daemon does not delete its port file.
+    # Stop the daemon, if it was started, and delete its `runtime_dir`.
+    #
+    # A killed daemon does not delete its port file.
+    #
     # @return [void]
     def shutdown
-      if @transfer_daemon_process
-        @logger.info('Stopping daemon')
-        stop_process(@transfer_daemon_process)
-        @transfer_daemon_process = nil
-      end
       @transfer_service = nil
-      FileUtils.rm_rf(@runtime_dir) unless @runtime_dir.nil?
+      unless @daemon_process.nil?
+        Utils.log.info('Stopping daemon')
+        Utils.stop_process(@daemon_process)
+        @daemon_process = nil
+      end
+      return if @runtime_dir.nil?
+
+      FileUtils.rm_rf(@runtime_dir)
       @runtime_dir = nil
     end
 
     # Start the daemon if needed, start a transfer, and wait for its end.
+    #
     # @param transfer_spec [Hash] transfer spec
     # @return [void]
     def start_transfer_and_wait(transfer_spec)
       startup
-      ts_json = JSON.dump(transfer_spec)
-      Configuration.log_dump('Transfer spec', ts_json)
-      transfer_request = ::Transferd::Api::TransferRequest.new(
-        transferType: ::Transferd::Api::TransferType::FILE_REGULAR,
-        config: ::Transferd::Api::TransferConfig.new,
-        transferSpec: ts_json
+      Utils.log_dump('Transfer spec', transfer_spec)
+      transfer_request = Transferd::Api::TransferRequest.new(
+        transferType: :FILE_REGULAR,
+        config: Transferd::Api::TransferConfig.new,
+        transferSpec: JSON.generate(transfer_spec)
       )
       # start the transfer: the daemon sends an event on each change, until the end of the transfer
-      # leaving the block closes the call: stop monitoring, if the stream is still open
-      completed = false
-      @transfer_service.start_transfer_with_monitor(transfer_request).each do |event|
-        status = event.status
-        log_status(status, event.transferInfo&.averageRateKbps.to_i)
-        # `error` is empty on session errors: the cause is in session or transfer information
-        throw_on_error(status, error_description(event.error&.description,
-                                                 event.sessionInfo&.errorDesc,
-                                                 event.transferInfo&.errorDescription))
-        next unless status == :COMPLETED
-
-        completed = true
-        break
+      # leaving the block stops monitoring, if the stream is still open
+      events = @transfer_service.start_transfer_with_monitor(transfer_request)
+      completed = events.any? do |event|
+        Utils.log_status(event.status, event.transferInfo&.averageRateKbps.to_i)
+        Utils.check_status(event)
+        event.status == :COMPLETED
       end
       raise 'Transfer monitoring ended before transfer completion' unless completed
+    rescue GRPC::BadStatus => e
+      raise "Transfer monitoring failed: #{e.details}"
+    end
+  end
+
+  class << self
+    # Raise an exception if the transfer status is failed, canceled or unknown.
+    #
+    # @param event [Transferd::Api::TransferResponse] event of the transfer
+    # @return [void]
+    def check_status(event)
+      case event.status
+      when :FAILED, :CANCELED
+        raise "Transfer failed: #{error_description(event)}"
+      when :UNKNOWN_STATUS
+        raise "Transfer status unknown: #{error_description(event)}"
+      end
     end
 
-    # Raise an exception if the transfer status is failed, canceled or unknown.
-    # @param status [Symbol] transfer status
-    # @param description [String] error description
+    # Stop the daemon: send SIGINT, and kill it if it does not stop in time.
+    #
+    # transferd stops cleanly on SIGINT (not on SIGTERM).
+    # Windows has no SIGINT for child processes: the process is terminated.
+    #
+    # @param process [Integer] daemon process
     # @return [void]
-    def throw_on_error(status, description)
-      if %i[FAILED CANCELED].include?(status)
-        raise "Transfer failed: #{description}"
-      elsif status == :UNKNOWN_STATUS
-        raise "Transfer status unknown: #{description}"
+    def stop_process(process)
+      Process.kill(Gem.win_platform? ? 'KILL' : 'INT', process)
+      begin
+        Timeout.timeout(TransferClient::SHUTDOWN_TIMEOUT_SEC) { Process.wait(process) }
+      rescue Timeout::Error
+        log.warn('Daemon did not stop, killing it')
+        Process.kill('KILL', process)
+        Process.wait(process)
       end
     end
 
     # Log the transfer status, and the rate when running.
+    #
     # @param status [Symbol] transfer status
     # @param average_rate_kbps [Integer] average rate in kilobits per second
     # @return [void]
     def log_status(status, average_rate_kbps)
-      rate = status == :RUNNING ? format(' %.1f Mbps', average_rate_kbps / 1000.0) : ''
-      @logger.info("Transfer: #{status}#{rate}")
+      rate = status == :RUNNING ? " #{(average_rate_kbps / 1000.0).round(1)} Mbps" : ''
+      log.info("Transfer: #{status}#{rate}")
     end
 
-    # Get the first non-empty error description.
-    # @param texts [Array<String, nil>] error descriptions
+    # Get the first non-empty error description in an event.
+    #
+    # `error` is empty on session errors: the cause is in session or transfer information.
+    #
+    # @param event [Transferd::Api::TransferResponse] event of the transfer
     # @return [String] error description, or `unknown error`
-    def error_description(*texts)
+    def error_description(event)
+      texts = [event.error&.description, event.sessionInfo&.errorDesc, event.transferInfo&.errorDescription]
       texts.map { |text| text.to_s.strip }.find { |text| !text.empty? } || 'unknown error'
     end
 
-    # Get the transfer spec from the response of Node API `upload_setup` or `download_setup`,
-    # and raise an exception on error.
+    # Get the transfer spec from the response of the Node API (`upload_setup`), and raise an exception on error.
     #
     # The Node API may return an error in the response data, or an empty object, instead of an HTTP error.
+    #
     # @param response_data [Hash, nil] response data, for a single transfer request
     # @return [Hash] transfer spec
-    def self.transfer_spec_from_setup(response_data)
+    def transfer_spec_from_setup(response_data)
       response_data ||= {}
-      result = (response_data['transfer_specs'] || []).first || {}
+      result = response_data['transfer_specs']&.first || {}
       error = response_data['error'] || result['error']
       raise "Node API error: #{error['user_message']}" if error
-      raise 'No transfer spec in Node API response' unless result['transfer_spec']
+      raise 'No transfer spec in Node API response' unless result.key?('transfer_spec')
 
       result['transfer_spec']
     end
 
-    private
+    # Read the port of the daemon in its port file `transferd.<port>.optport`, in its `runtime_dir`.
+    #
+    # The daemon creates the file, then writes the port: an empty file is not ready yet.
+    #
+    # @param runtime_dir [String] `runtime_dir` of the daemon
+    # @return [Integer, nil] port, or none if not written (yet)
+    def read_port_file(runtime_dir)
+      port_files = Dir.children(runtime_dir).select { |name| name.end_with?(TransferClient::PORT_FILE_EXTENSION) }
+      return nil if port_files.empty?
+      raise "Several port files in #{runtime_dir}" if port_files.length > 1
 
-    # Stop the daemon: send SIGINT, and kill it if it does not stop in time.
-    # transferd stops cleanly on SIGINT (not on SIGTERM).
-    # Windows has no SIGINT for child processes: the process is terminated.
-    # @param pid [Integer] process id of the daemon
-    # @return [void]
-    def stop_process(pid)
-      Process.kill(Gem.win_platform? ? 'KILL' : 'INT', pid)
-      deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + SHUTDOWN_TIMEOUT_SEC
-      while Process.clock_gettime(Process::CLOCK_MONOTONIC) < deadline
-        return if Process.wait(pid, Process::WNOHANG)
+      port_file = File.join(runtime_dir, port_files.first)
+      content = File.read(port_file, encoding: 'UTF-8')
+      return nil if content.empty?
+      raise "No port in file #{port_file}" unless content.match?(/\A[0-9]+\z/)
 
-        sleep 0.1
-      end
-      @logger.warn('Daemon did not stop, killing it')
-      Process.kill('KILL', pid)
-      Process.wait(pid)
+      content.to_i
     end
 
     # Convert the log level of ascp from name to number.
-    # @param level_string [String] `info`, `debug` or `trace`
+    #
+    # @param level [String] `info`, `debug` or `trace`
     # @return [Integer] 0, 1 or 2
-    def ascp_level(level_string)
-      case level_string
-      when 'info'  then 0
-      when 'debug' then 1
-      when 'trace' then 2
-      else
-        raise "Invalid ascp_level: #{level_string}"
-      end
+    def ascp_level(level)
+      TransferClient::ASCP_LEVELS.fetch(level) { raise ArgumentError, "Invalid ascp level: #{level}" }
     end
   end
 end

@@ -3,9 +3,16 @@
 source 'https://rubygems.org/'
 
 gem 'base64'
-gem 'google-protobuf'           # For Protobuf support
-gem 'grpc'                      # For gRPC support
-gem 'grpc-tools'                # For gRPC code generation
+# API of the Transfer Daemon
+gem 'grpc'
 gem 'jwt'
-gem 'rake'                      # Commonly used for build tasks
-gem 'rest-client'
+gem 'logger'
+
+group :development do
+  # generation of stub code from transferd.proto
+  gem 'grpc-tools'
+  # unit tests: make test
+  gem 'minitest'
+  # checks of the code: make lint
+  gem 'rubocop'
+end

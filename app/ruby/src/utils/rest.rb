@@ -1,61 +1,34 @@
 # frozen_string_literal: true
 
-require 'rest-client'
-require 'jwt'
+# Simple REST client.
+
 require 'json'
-require 'securerandom'
-require 'logger'
-require 'openssl'
-require 'time'
-
+require 'jwt'
 require 'net/http'
+require 'openssl'
+require 'securerandom'
+require 'uri'
 
+require_relative 'configuration'
+
+# Helper classes and functions of the samples.
 module Utils
   # Simple REST client, with Basic or OAuth 2 JWT Bearer authentication.
   class Rest
-    # @return [String] base URL of the API
-    attr_accessor :base_url
-    # @return [Hash, nil] parameters of Bearer authentication
-    attr_accessor :auth_data
-    # @return [Boolean] false for development servers with a self-signed certificate
-    attr_accessor :verify
-    # @return [Hash] headers of all requests
-    attr_accessor :headers
-
-    # Constants
+    # go back in time, to accept a clock difference between client and server
     JWT_CLIENT_SERVER_OFFSET_SEC = 60
+    # validity of the JWT
     JWT_VALIDITY_SEC = 600
     MIME_JSON = 'application/json'
-    MIME_WWW = 'application/x-www-form-urlencoded'
-    IETF_GRANT_JWT = 'urn:ietf:params:oauth:grant-type:jwt-bearer'
-
-    class << self
-      # Set the logger.
-      # @param logger [Logger] logger of the samples
-      # @param http [Boolean] true to log HTTP exchanges
-      # @return [void]
-      def logger(logger, http: false)
-        @logger = logger
-        return unless http
-
-        RestClient.log = logger
-        # Enable global Net::HTTP debug output
-        Net::HTTP.class_eval do
-          alias_method :orig_initialize, :initialize
-          def initialize(*args, &block)
-            orig_initialize(*args, &block)
-            @debug_output = $stderr
-          end
-        end
-      end
-
-      # @return [Logger] logger of the samples
-      def log
-        @logger
-      end
-    end
+    MIME_FORM = 'application/x-www-form-urlencoded'
+    GRANT_TYPE_JWT = 'urn:ietf:params:oauth:grant-type:jwt-bearer'
+    # max wait time for a response of the server
+    HTTP_TIMEOUT_SEC = 60
+    # mandatory keys for bearer authentication
+    AUTH_DATA_KEYS = %i[token_url key_pem_path client_id client_secret iss aud sub].freeze
 
     # Create a REST client.
+    #
     # @param base_url [String] base URL of the API
     def initialize(base_url)
       @base_url = base_url
@@ -64,7 +37,16 @@ module Utils
       @headers = {}
     end
 
+    # Enable or disable the verification of the server certificate.
+    #
+    # @param verify [Boolean] false for development servers with a self-signed certificate
+    # @return [void]
+    def set_verify(verify)
+      @verify = verify
+    end
+
     # Add headers to all subsequent requests.
+    #
     # @param headers [Hash] header names and values
     # @return [void]
     def add_headers(headers)
@@ -72,179 +54,171 @@ module Utils
     end
 
     # Use Basic authentication.
-    # @param user [String] user name
+    #
+    # @param username [String] user name
     # @param password [String] password
     # @return [void]
-    def auth_basic(user, password)
-      @auth_data = nil
-      token = ["#{user}:#{password}"].pack('m0') # base64 without newline
-      @headers['Authorization'] = "Basic #{token}"
+    def set_auth_basic(username, password)
+      @headers['Authorization'] = Utils.basic_authorization(username, password)
     end
 
     # Use OAuth 2 Bearer authentication, with a JWT signed with a private key.
-    # @param token_url [String] URL of the token endpoint
-    # @param key_pem_path [String] path of the private key, in PEM format
-    # @param aud [String] audience of the JWT
-    # @param iss [String] issuer of the JWT
-    # @param sub [String] subject of the JWT
-    # @param client_id [String] OAuth client id
-    # @param client_secret [String, nil] OAuth client secret
-    # @param org [String, nil] organization, for AoC
+    #
+    # @param auth_data [Hash] `token_url`, `key_pem_path`, `client_id`, `client_secret`, `iss`, `aud`, `sub` (and `org`)
     # @return [void]
-    def auth_bearer(token_url:, key_pem_path:, aud:, iss:, sub:, client_id:, client_secret: nil, org: nil)
-      @auth_data = {
-        token_url: token_url,
-        client_id: client_id,
-        key_pem_path: key_pem_path,
-        aud: aud,
-        iss: iss,
-        sub: sub
-      }
-      @auth_data[:client_secret] = client_secret if client_secret
-      @auth_data[:org] = org if org
+    def set_auth_bearer(auth_data)
+      missing_keys = AUTH_DATA_KEYS.select { |key| auth_data[key].to_s.empty? }
+      raise ArgumentError, "Missing keys in auth data: #{missing_keys.join(', ')}" unless missing_keys.empty?
+
+      @auth_data = auth_data
     end
 
     # Generate a bearer token, and use it for all subsequent requests.
+    #
     # A new token is generated for each execution of the sample.
     # In real code, the token should be reused until it expires.
+    #
     # @param scope [String, nil] OAuth scope of the token, or none
     # @return [void]
-    def default_scope(scope = nil)
-      @headers['Authorization'] = bearer_token_authorization(scope)
+    def set_default_scope(scope = nil)
+      @headers['Authorization'] = bearer_authorization(scope)
     end
 
     # Generate a bearer token, with the JWT Bearer grant.
+    #
     # @param scope [String, nil] OAuth scope of the token, or none
     # @return [String] value of the Authorization header: `Bearer <token>`
-    def bearer_token_authorization(scope = nil)
-      raise 'Auth data not set' unless @auth_data
+    def bearer_authorization(scope = nil)
+      raise 'Auth data not set' if @auth_data.nil?
 
-      private_key_pem = File.read(@auth_data[:key_pem_path])
-      private_key = OpenSSL::PKey::RSA.new(private_key_pem)
-
-      seconds_since_epoch = Time.now.to_i
-
+      private_key = OpenSSL::PKey::RSA.new(File.read(@auth_data[:key_pem_path], encoding: 'UTF-8'))
+      now = Time.now.to_i
       jwt_payload = {
-        iss: @auth_data[:iss],
-        sub: @auth_data[:sub],
-        aud: @auth_data[:aud],
-        iat: seconds_since_epoch - JWT_CLIENT_SERVER_OFFSET_SEC,
-        nbf: seconds_since_epoch - JWT_CLIENT_SERVER_OFFSET_SEC,
-        exp: seconds_since_epoch + JWT_VALIDITY_SEC,
-        jti: SecureRandom.uuid
+        'iss' => @auth_data[:iss], # issuer
+        'sub' => @auth_data[:sub], # subject
+        'aud' => @auth_data[:aud], # audience
+        'iat' => now - JWT_CLIENT_SERVER_OFFSET_SEC, # issued at
+        'nbf' => now - JWT_CLIENT_SERVER_OFFSET_SEC, # not before
+        'exp' => now + JWT_VALIDITY_SEC, # expiration
+        'jti' => SecureRandom.uuid # unique identifier
       }
-      jwt_payload[:org] = @auth_data[:org] if @auth_data[:org]
-
-      assertion = JWT.encode(jwt_payload, private_key, 'RS256', { typ: 'JWT' })
-
+      jwt_payload['org'] = @auth_data[:org] if @auth_data[:org]
       token_parameters = {
-        client_id: @auth_data[:client_id],
-        grant_type: IETF_GRANT_JWT,
-        assertion: assertion
+        'client_id' => @auth_data[:client_id],
+        'grant_type' => GRANT_TYPE_JWT,
+        'assertion' => JWT.encode(jwt_payload, private_key, 'RS256', { 'typ' => 'JWT' })
       }
-      token_parameters[:scope] = scope if scope
-
-      response = execute(
-        method: :post,
-        url: @auth_data[:token_url],
-        user: @auth_data[:client_id],
-        password: @auth_data[:client_secret],
-        payload: URI.encode_www_form(token_parameters),
+      token_parameters['scope'] = scope unless scope.nil?
+      response_body = Utils.send_request(
+        'POST',
+        @auth_data[:token_url],
         headers: {
-          content_type: MIME_WWW,
-          accept: MIME_JSON,
-          accept_encoding: 'identity' # no compression for debug
+          'Accept' => MIME_JSON,
+          'Content-Type' => MIME_FORM,
+          'Authorization' => Utils.basic_authorization(@auth_data[:client_id], @auth_data[:client_secret])
         },
-        verify_ssl: @verify
+        body: URI.encode_www_form(token_parameters),
+        verify: @verify
       )
-      response_data = JSON.parse(response.body)
-      "Bearer #{response_data['access_token']}"
+      access_token = JSON.parse(response_body)['access_token']
+      raise 'No access_token in token response' if access_token.to_s.empty?
+
+      "Bearer #{access_token}"
     end
 
     # Call the API: send a request, and get the response data.
-    # @param method [Symbol] HTTP method
-    # @param endpoint [String, nil] path of the endpoint, relative to the base URL
-    # @param body [Hash, nil] request data, sent in JSON
-    # @param query [Hash, nil] query parameters
-    # @param headers [Hash, nil] additional headers
-    # @return [Object, nil] response data, or none if the response is empty
-    def call(
-      method,
-      endpoint: nil,
-      body: nil,
-      query: nil,
-      headers: nil
-    )
-      url = endpoint ? "#{@base_url}/#{endpoint}" : @base_url
-      req_headers = {}
-      req_headers['Accept'] = MIME_JSON unless %w[PUT DELETE].include?(method.to_s.upcase)
-      req_headers['Content-Type'] = MIME_JSON if %w[POST PUT].include?(method.to_s.upcase)
-      req_headers.merge!(@headers)
-      req_headers.merge!(headers) if headers
-      params = {
-        method: method,
-        url: url,
+    #
+    # @param method [String] HTTP method
+    # @param endpoint [String] path of the endpoint, relative to the base URL
+    # @param body [Hash, nil] request data, sent in JSON, or none
+    # @param query [Hash, nil] query parameters, or none
+    # @return [Hash, Array, nil] response data, or none if the response is empty
+    def call(method, endpoint, body: nil, query: nil)
+      headers = { 'Accept' => MIME_JSON }
+      headers['Content-Type'] = MIME_JSON unless body.nil?
+      response_body = Utils.send_request(
+        method,
+        "#{@base_url}/#{endpoint}",
+        headers: headers.merge(@headers),
+        body: body.nil? ? nil : JSON.generate(body),
         query: query,
-        headers: req_headers,
-        verify_ssl: @verify
-      }
-      params[:payload] = body.to_json if body
-      response = execute(**params)
-      return nil if %w[PUT DELETE].include?(method.to_s.upcase) || response.body.empty?
-
-      JSON.parse(response.body)
+        verify: @verify
+      )
+      response_body.empty? ? nil : JSON.parse(response_body)
     end
 
     # Create a resource (HTTP POST).
+    #
     # @param endpoint [String] path of the endpoint, relative to the base URL
     # @param data [Hash] request data, sent in JSON
-    # @return [Object] response data
-    def create(endpoint, data)
-      call(:post, endpoint: endpoint, body: data)
+    # @param query [Hash, nil] query parameters, or none
+    # @return [Hash, Array, nil] response data, or none if the response is empty
+    def create(endpoint, data, query = nil)
+      call('POST', endpoint, body: data, query: query)
     end
 
     # Read a resource (HTTP GET).
+    #
     # @param endpoint [String] path of the endpoint, relative to the base URL
-    # @param params [Hash, nil] query parameters
-    # @return [Object] response data
-    def read(endpoint, params = nil)
-      call(:get, endpoint: endpoint, query: params)
+    # @param query [Hash, nil] query parameters, or none
+    # @return [Hash, Array, nil] response data, or none if the response is empty
+    def read(endpoint, query = nil)
+      call('GET', endpoint, query: query)
     end
 
     # Update a resource (HTTP PUT).
+    #
     # @param endpoint [String] path of the endpoint, relative to the base URL
     # @param data [Hash] request data, sent in JSON
     # @return [nil]
     def update(endpoint, data)
-      call(:put, endpoint: endpoint, body: data)
+      call('PUT', endpoint, body: data)
+      nil
     end
 
     # Delete a resource (HTTP DELETE).
+    #
     # @param endpoint [String] path of the endpoint, relative to the base URL
     # @return [nil]
     def delete(endpoint)
-      call(:delete, endpoint: endpoint)
+      call('DELETE', endpoint)
+      nil
     end
+  end
 
-    private
-
+  class << self
     # Send an HTTP request, log request and response bodies, and raise an exception on error.
-    # @param method [Symbol] HTTP method
+    #
+    # @param method [String] HTTP method
     # @param url [String] URL without query
-    # @param query [Hash, nil] query parameters
-    # @param params [Hash] parameters of `RestClient::Request.execute`
-    # @return [RestClient::Response] HTTP response
-    def execute(method:, url:, query: nil, **params)
-      method = method.to_s.upcase
-      log = self.class.log
+    # @param headers [Hash] header names and values
+    # @param body [String, nil] request body, or none
+    # @param query [Hash, nil] query parameters, or none
+    # @param verify [Boolean] false for development servers with a self-signed certificate
+    # @return [String] response body
+    def send_request(method, url, headers:, body: nil, query: nil, verify: true)
       log.debug("HTTP #{method} #{url}")
-      Configuration.log_dump('Request body', params[:payload]) if params[:payload]
-      full_url = query ? "#{url}?#{URI.encode_www_form(query)}" : url
-      response = RestClient::Request.execute(method: method.downcase.to_sym, url: full_url, **params)
-      Configuration.log_dump('Response body', response.body) unless response.body.empty?
-      response
-    rescue RestClient::ExceptionWithResponse => e
-      raise "HTTP #{e.http_code} for #{method} #{url}: #{e.response&.body}"
+      log_dump('Request body', body) unless body.nil?
+      uri = URI.parse(url)
+      uri.query = URI.encode_www_form(query) unless query.nil?
+      options = {
+        use_ssl: uri.scheme == 'https',
+        verify_mode: verify ? OpenSSL::SSL::VERIFY_PEER : OpenSSL::SSL::VERIFY_NONE,
+        open_timeout: Rest::HTTP_TIMEOUT_SEC,
+        read_timeout: Rest::HTTP_TIMEOUT_SEC,
+        response_body_encoding: Encoding::UTF_8
+      }
+      # proxy of the environment
+      response = Net::HTTP.start(uri.hostname, uri.port, **options) do |http|
+        http.send_request(method, uri.request_uri, body, headers)
+      end
+      response_body = response.body.to_s.scrub
+      unless response.is_a?(Net::HTTPSuccess)
+        raise "HTTP #{response.code} for #{method} #{url}: #{mask_secrets(response_body)}"
+      end
+
+      log_dump('Response body', response_body) unless response_body.empty?
+      response_body
     end
   end
 end

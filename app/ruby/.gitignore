@@ -1,3 +1,2 @@
 .gems_installed
-src/transferd_pb.rb
-src/transferd_services_pb.rb
+src/grpc_aspera/

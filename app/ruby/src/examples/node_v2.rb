@@ -1,45 +1,37 @@
 #!/usr/bin/env ruby
 # frozen_string_literal: true
 
-# laurent.martin.aspera@fr.ibm.com
-# Upload files using node API and transfer spec v2
+# HSTS with the Node API: upload files with a transfer spec V2.
+#
+# The Transfer Daemon calls the Node API to get the authorization: the sample does not call it.
 
 require_relative '../utils/configuration'
 require_relative '../utils/transfer_client'
 
-# Initialize configuration
-config = Utils::Configuration.instance
-
-# Initialize transfer client
-transfer_client = Utils::TransferClient.new(config).startup
+config = Utils::Configuration.new
+transfer_client = Utils::TransferClient.new(config)
 
 begin
-  # Prepare transfer spec v2 for COS
   t_spec = {
-    'title' => 'send using Node API and ts v2',
+    'direction' => 'send',
     'session_initiation' => {
       'node_api' => {
         'url' => config.param('node', 'url'),
         'headers' => [
-          Utils::Configuration.basic_auth_header_key_value(
-            config.param('node', 'username'),
-            config.param('node', 'password')
-          )
+          {
+            'key' => 'Authorization',
+            'value' => Utils.basic_authorization(config.param('node', 'username'), config.param('node', 'password'))
+          }
         ]
       }
     },
-    'direction' => 'send',
     'assets' => {
-      'destination_root' => config.param('node', 'folder_upload'),
-      'paths' => []
+      'destination_root' => config.param('node', 'folder_upload')
     }
   }
-
-  # Add file list in transfer spec
   config.add_sources(t_spec, 'assets.paths')
 
-  # Start transfer
-  config.logger.info('Uploading files')
+  Utils.log.info('Uploading files')
   transfer_client.start_transfer_and_wait(t_spec)
 ensure
   transfer_client.shutdown
