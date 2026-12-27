@@ -4,19 +4,22 @@ This repository helps developers (and AI agents) build applications with IBM Asp
 It has an integration guide and sample code in 8 languages.
 
 Read this file first. Then read **only** the sections of the guide that you need:
-the guide is long (about 1700 lines), and its sections are independent.
+the guide is long (about 2000 lines), and its sections are independent.
 
 ## Where to look
 
 | You need to... | Read |
 | --- | --- |
+| Make a first transfer, with the public demo server | [README: Quick start](README.md#quick-start) |
+| Know which server and which section of the configuration a sample needs | [README: Test servers](README.md#test-servers) |
 | Choose how to integrate (client, authorization, scenario) | [guide: Choose your integration](guide/README.md#choose-your-integration) |
 | Understand a transfer, a transfer spec, roles | [guide: Concepts](guide/README.md#concepts) |
 | Choose a token type | [guide: Choosing the Right Token Type](guide/README.md#choosing-the-right-token-type) |
-| Send or receive with Faspex | [guide: Faspex](guide/README.md#faspex), samples `faspex5`, `faspex5_remote` |
+| Send or receive with Faspex | [guide: Faspex](guide/README.md#faspex), samples `faspex5`, `faspex5_download`, `faspex5_remote` |
 | Send or receive with Aspera on Cloud | [guide: Aspera on Cloud](guide/README.md#ibm-aspera-on-cloud), samples `aoc` |
-| Call a REST API (parameters, schemas) | `openapi/` (prefer the `*-enhanced.yaml` files), not the guide: see [guide: API definitions](guide/README.md#api-definitions). Viewer: <https://ibm.biz/aspera_openapi> |
+| Call a REST API (parameters, schemas) | `openapi/` (prefer the `*-enhanced.yaml` files; Node API: only the original, `4.4.6`), not the guide: see [guide: API definitions](guide/README.md#api-definitions). Viewer: <https://ibm.biz/aspera_openapi> |
 | Start a transfer from code | Sample `minimal`: the Transfer Daemon API without helper. Other samples in `app/<language>/src/examples/`, helper classes in `app/<language>/src/utils/` |
+| Follow, stop or resume a transfer | Sample `server_resume`, [guide: S2](guide/README.md#s2--start-a-transfer-with-transfer-daemon-sdk-and-listen-for-events) |
 | Start a transfer in a browser | `web/` (Web SDK, TypeScript) |
 | Diagnose a failure | [guide: Troubleshooting](guide/README.md#troubleshooting) |
 | Create the configuration file, run a sample | [README.md](README.md) |
@@ -40,7 +43,8 @@ Use these terms in code comments and documentation.
 
 - **Transfer Daemon SDK**: the SDK (archive, `transferd.proto`, examples).
   **Transfer Daemon**: the component. `transferd`: the executable.
-- **Transfer agent**: the software that executes a transfer: `ascp`, Transfer Daemon, Web SDK, Aspera for Desktop, Connect, Node API.
+- **Transfer agent**: the software that executes a transfer:
+  `ascp`, Transfer Daemon, Web SDK, Aspera for Desktop, Connect, Node API.
   **Client** and **Server** are the roles in a transfer: a server can be the client.
 - **Faspex** means Faspex 5 (Faspex 4 is deprecated). Names like `faspex5` (samples) and `/api/v5` stay as they are.
 
@@ -66,7 +70,9 @@ These are established facts. Do not contradict them in code or documentation.
 ## Running a sample
 
 The configuration file is `private/config.yaml` (template: `config/config.tmpl`). Do not commit it.
-The Transfer Daemon must be downloaded first: `make sdk` at the top of the repository.
+`make` downloads the Transfer Daemon SDK for the platform of the computer, if it is absent.
+The samples `server...` and `minimal` work with the public demo server: `ascli config initdemo` gives its credentials.
+It refuses to replace a file: send a file with a new name each time (`make` does it).
 
 ```shell
 cd app/python
@@ -102,8 +108,8 @@ Only the idioms differ: naming case, end of the daemon (`finally`, `defer`, dest
   | `Configuration` | `param(section, name, default)`, `get_path(name)`, `add_sources(t_spec, path)`, `log_folder` |
   | logs (in the file of `Configuration`) | `mask_secrets(text)`, `log_dump(name, value, level)`, `basic_authorization(username, password)` |
   | `Rest` | `set_verify`, `add_headers`, `set_auth_basic`, `set_auth_bearer`, `set_default_scope`, `bearer_authorization`, `call`, `create`, `read`, `update`, `delete` |
-  | `TransferClient` | `startup`, `shutdown`, `start_transfer_and_wait(t_spec)` |
-  | transfers (in the file of `TransferClient`) | `transfer_spec_from_setup(response_data)` |
+  | `TransferClient` | `startup`, `shutdown`, `start_transfer_and_wait(t_spec)`, `transfer_service` (client of the daemon API) |
+  | transfers (in the file of `TransferClient`) | `transfer_spec_from_setup(response_data)`, `check_status(event)` |
 
 - **Behavior of the helpers**:
   - A parameter without default is mandatory. `verify` is optional and is `true` by default.
@@ -128,10 +134,12 @@ Only the idioms differ: naming case, end of the daemon (`finally`, `defer`, dest
   A change of behavior starts there.
 - **Format and lint**: `make format`, then `make lint` (also run by CI, as `make build` and `make test`).
 - **Makefile**: same targets in all languages: `all`, `build`, `test`, `lint`, `format`, `list`,
-  `clean` (flags and compiled files), `clean_daemon` (daemons of all samples and their logs) and `clobber` (also dependencies and generated files).
-- **Add a sample**: add it in every language where it makes sense, with the same name (Java and C#: same words, class in PascalCase),
-  add its name to `TEST_CASES` in the `Makefile` of each language (C#: also in `src/Program.cs`), and update the table in [README.md](README.md#available-samples)
-  and, if it is a new scenario, the guide.
+  `clean` (flags and compiled files), `clean_daemon` (daemons of all samples and their logs)
+  and `clobber` (also dependencies and generated files).
+- **Add a sample**: add it in every language where it makes sense, with the same name
+  (Java and C#: same words, class in PascalCase).
+  Add its name to `TEST_CASES` in the `Makefile` of each language (C#: also in `src/Program.cs`),
+  and update the table in [README.md](README.md#available-samples) and, if it is a new scenario, the guide.
 - **Placeholders**: in documentation, templates and test data, write secrets and variable values as
   `<UPPER_CASE_WITH_UNDERSCORES>` in angle brackets, named after the kind of value
   (`<PASSWORD>`, `<TOKEN>`, `<CLIENT_SECRET>`, `<HSTS1_XFER_USER>`).
