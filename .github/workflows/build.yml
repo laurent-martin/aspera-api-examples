@@ -13,11 +13,59 @@ on:
 permissions:
   contents: read
 
-env:
-  # platform of the Transfer Daemon SDK, usually read from private/config.yaml
-  PLATFORM: linux-x86_64
-
 jobs:
+  # documentation: format of the Markdown files, and links between them (not the links to other sites)
+  docs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - run: git ls-files '*.md' | xargs npx --yes markdownlint-cli2@0.25.0
+      - uses: lycheeverse/lychee-action@v2
+        with:
+          args: --offline --include-fragments --no-progress './**/*.md'
+          fail: true
+
+  # Windows: the commands of the section Windows of README.md, in Git Bash
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+      - run: tools/get_sdk.sh
+      - run: mkdir -p private && cp config/config.tmpl private/config.yaml
+      # unit tests, then start and stop the daemon
+      - name: Python
+        working-directory: app/python
+        run: |
+          python -m venv .venv
+          source .venv/Scripts/activate
+          pip install -r requirements.txt
+          export PYTHONPATH="../../tmp/transfer_sdk/api/python;src"
+          DIR_TOP=../test python -m unittest discover test
+          python - no_file <<'EOF'
+          from utils.configuration import Configuration
+          from utils.transfer_client import TransferClient
+          client = TransferClient(Configuration())
+          client.startup()
+          client.shutdown()
+          EOF
+      - name: C#
+        working-directory: app/csharp
+        run: |
+          dotnet build csharp.csproj
+          DIR_TOP="$(cygpath -m "$PWD/../test")" dotnet test --project test/test.csproj
+
   python:
     runs-on: ubuntu-latest
     steps:
@@ -25,7 +73,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
-      - run: make sdk PLATFORM="$PLATFORM"
+      - run: make sdk
       - run: make -C app/python build test lint
 
   js:
@@ -35,7 +83,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
-      - run: make sdk PLATFORM="$PLATFORM"
+      - run: make sdk
       - run: make -C app/js build test lint
 
   go:
@@ -46,7 +94,7 @@ jobs:
         with:
           go-version-file: app/go/go.mod
       - run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
-      - run: make sdk PLATFORM="$PLATFORM"
+      - run: make sdk
       - run: make -C app/go build test lint
 
   java:
@@ -61,7 +109,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "9.8.2"
-      - run: make sdk PLATFORM="$PLATFORM"
+      - run: make sdk
       - run: make -C app/java build test lint
 
   ruby:
@@ -71,7 +119,7 @@ jobs:
       - uses: ruby/setup-ruby@v1
         with:
           ruby-version: "4.0"
-      - run: make sdk PLATFORM="$PLATFORM"
+      - run: make sdk
       - run: make -C app/ruby build test lint
 
   rust:
@@ -83,7 +131,7 @@ jobs:
           components: clippy, rustfmt
       # tonic-prost-build calls protoc, ssh2 uses OpenSSL
       - run: sudo apt-get update && sudo apt-get install -y protobuf-compiler libssl-dev pkg-config
-      - run: make sdk PLATFORM="$PLATFORM"
+      - run: make sdk
       - run: make -C app/rust build test lint
 
   cpp:
@@ -104,7 +152,7 @@ jobs:
         with:
           path: app/cpp/.conan2
           key: ${{ steps.conan.outputs.key }}-${{ hashFiles('app/cpp/conanfile.txt') }}
-      - run: make sdk PLATFORM="$PLATFORM"
+      - run: make sdk
       - run: make -C app/cpp build test lint
       # Keep only the packages in the saved cache: remove the source and build folders
       - if: steps.cache.outputs.cache-hit != 'true'
@@ -119,7 +167,7 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: "10.0.x"
-      - run: make sdk PLATFORM="$PLATFORM"
+      - run: make sdk
       - run: make -C app/csharp build test lint
 
   web:
