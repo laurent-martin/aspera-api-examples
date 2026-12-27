@@ -42,6 +42,8 @@ internal static class ServerV2
                         ["remote_password"] = config.Param("server", "password"),
                     },
                 },
+                // optional: cipher of the transfer
+                ["security"] = new JsonObject { ["cipher"] = "aes-256" },
                 ["assets"] = new JsonObject
                 {
                     ["destination_root"] = config.Param("server", "folder_upload"),

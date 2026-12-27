@@ -65,6 +65,19 @@ The sample `minimal` does not use `TransferClient`: read it first to see the cal
 
 Methods have the same names as in the other languages, in the case of C#, with the suffix `Async` for asynchronous methods.
 
+## Project creation
+
+For reference, this creates a similar project, with the packages for gRPC:
+
+```bash
+dotnet new console
+dotnet add package Grpc.Tools
+dotnet add package Grpc.Net.Client
+dotnet add package Google.Protobuf
+```
+
+Then, the proto file is added to the project file with an item `<Protobuf>`.
+
 ## Package versions
 
 Versions of NuGet packages are defined in [`Directory.Packages.props`](Directory.Packages.props)
