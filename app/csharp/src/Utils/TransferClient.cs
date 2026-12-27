@@ -47,13 +47,15 @@ public class TransferClient
     // copy of the output of the daemon to files
     private Task _daemonOutput = Task.CompletedTask;
     private GrpcChannel? _channel;
-    private TransferService.TransferServiceClient? _transferService;
     private readonly string _daemonName;
     // folder of the configuration, output and logs of the daemon: a new one for each start
     private string _daemonFolder = "";
     private string _daemonLog = "";
     // `runtime_dir` of the daemon, where it writes its port file: only with port 0
     private string? _runtimeDir;
+
+    /// <summary>client of the daemon API, once started: to call it directly</summary>
+    public TransferService.TransferServiceClient? TransferService { get; private set; }
 
     /// <summary>
     /// Create a transfer client.
@@ -209,7 +211,7 @@ public class TransferClient
         }
         // with a fixed port, another daemon may already use the port: then ours exited
         CheckDaemonRunning();
-        _transferService = service;
+        TransferService = service;
         Log.Info($"Connected to daemon: {channelAddress}");
     }
 
@@ -218,7 +220,7 @@ public class TransferClient
     /// </summary>
     public async Task StartupAsync()
     {
-        if (_transferService != null)
+        if (TransferService != null)
         {
             return;
         }
@@ -241,7 +243,7 @@ public class TransferClient
     /// </summary>
     public async Task ShutdownAsync()
     {
-        _transferService = null;
+        TransferService = null;
         _channel?.Dispose();
         _channel = null;
         if (_daemonProcess != null)
@@ -276,7 +278,7 @@ public class TransferClient
         };
         // start the transfer: the daemon sends an event on each change, until the end of the transfer
         // `using`: stop monitoring at the end, if the stream is still open
-        using var call = _transferService!.StartTransferWithMonitor(transferRequest);
+        using var call = TransferService!.StartTransferWithMonitor(transferRequest);
         try
         {
             await foreach (var transferEvent in call.ResponseStream.ReadAllAsync())
@@ -301,7 +303,7 @@ public class TransferClient
     /// Throw an exception if the transfer status is failed, canceled or unknown.
     /// </summary>
     /// <param name="transferEvent">event of the transfer</param>
-    private static void CheckStatus(TransferResponse transferEvent)
+    public static void CheckStatus(TransferResponse transferEvent)
     {
         if (transferEvent.Status is TransferStatus.Failed or TransferStatus.Canceled)
         {
@@ -397,6 +399,7 @@ public class TransferClient
     /// <summary>
     /// Get the first non-empty error description in an event.
     /// <c>error</c> is empty on session errors: the cause is in session or transfer information.
+    /// Secrets are hidden: the error of an invalid transfer spec contains the transfer spec.
     /// </summary>
     /// <param name="transferEvent">event of the transfer</param>
     /// <returns>error description, or <c>unknown error</c></returns>
@@ -408,7 +411,8 @@ public class TransferClient
             transferEvent.SessionInfo?.ErrorDesc,
             transferEvent.TransferInfo?.ErrorDescription,
         ];
-        return texts.FirstOrDefault(text => !string.IsNullOrWhiteSpace(text))?.Trim() ?? "unknown error";
+        return Configuration.MaskSecrets(
+            texts.FirstOrDefault(text => !string.IsNullOrWhiteSpace(text))?.Trim() ?? "unknown error");
     }
 
     /// <summary>

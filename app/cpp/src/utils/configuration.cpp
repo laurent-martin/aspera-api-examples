@@ -21,6 +21,8 @@ namespace utils {
 namespace {
 // file with the paths of the project, relative to the main folder
 const std::string PATHS_FILE_REL = "config/paths.yaml";
+// extension of the executables on Windows
+const std::string EXE_EXTENSION = ".exe";
 // environment variable with the main folder of the repository, optional
 const std::string DIR_TOP_VAR = "DIR_TOP";
 // values of `misc.level` in the configuration file
@@ -133,10 +135,14 @@ std::filesystem::path Configuration::get_path(const std::string& name) const {
         throw std::runtime_error("Path not found in " + PATHS_FILE_REL + ": " + name);
     }
     const auto item_path = _top_folder / relative_path.as<std::string>();
-    if (!std::filesystem::exists(item_path)) {
-        throw std::runtime_error("File not found: " + item_path.string());
+    if (std::filesystem::exists(item_path)) {
+        return item_path;
     }
-    return item_path;
+    const std::filesystem::path exe_path = item_path.string() + EXE_EXTENSION;
+    if (std::filesystem::exists(exe_path)) {
+        return exe_path;
+    }
+    throw std::runtime_error("File not found: " + item_path.string());
 }
 
 void Configuration::add_sources(json::object& t_spec, const std::string& path) const {

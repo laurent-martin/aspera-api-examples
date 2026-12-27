@@ -8,10 +8,17 @@
 #include <optional>
 #include <string>
 
+// stub code generated from transferd.proto
+#include "transferd.grpc.pb.h"
 #include "utils/configuration.hpp"
 
 namespace utils {
 namespace json = boost::json;
+namespace trapi = transferd::api;
+
+/// @brief Throw an exception if the transfer status is failed, canceled or unknown.
+/// @param event event of the transfer
+void check_status(const trapi::TransferResponse& event);
 
 /// @brief Create a folder readable only by the user, where the OS supports it.
 /// @param folder path of the folder
@@ -50,6 +57,10 @@ public:
 
     TransferClient(const TransferClient&) = delete;
     TransferClient& operator=(const TransferClient&) = delete;
+
+    /// @brief Get the client of the daemon API, once started: to call it directly.
+    /// @return client of the daemon API, or null if the daemon is not started
+    trapi::TransferService::Stub* transfer_service() const;
 
     /// @brief Create the configuration file of the daemon.
     ///
@@ -91,9 +102,11 @@ private:
     std::string _server_address;
     int _configured_port;
     int _server_port;
-    // process of the daemon and connection to it: defined in the .cpp file, else each sample includes the gRPC headers
+    // process of the daemon: defined in the .cpp file, else each sample includes the headers of Boost.Process
     struct Daemon;
     std::unique_ptr<Daemon> _daemon;
+    // client of the daemon API, once started
+    std::unique_ptr<trapi::TransferService::Stub> _transfer_service;
     // folder of the configuration, output and logs of the daemon: a new one for each start
     std::filesystem::path _daemon_folder;
     std::string _daemon_log;

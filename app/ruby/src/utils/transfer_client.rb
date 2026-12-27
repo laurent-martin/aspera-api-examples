@@ -35,6 +35,9 @@ module Utils
     # log levels of ascp in the configuration of the daemon
     ASCP_LEVELS = { 'info' => 0, 'debug' => 1, 'trace' => 2 }.freeze
 
+    # @return [Transferd::Api::TransferService::Stub] client of the daemon API, once started: to call it directly
+    attr_reader :transfer_service
+
     # Create a transfer client.
     #
     # @param config [Configuration] configuration of the samples
@@ -279,12 +282,13 @@ module Utils
     # Get the first non-empty error description in an event.
     #
     # `error` is empty on session errors: the cause is in session or transfer information.
+    # Secrets are hidden: the error of an invalid transfer spec contains the transfer spec.
     #
     # @param event [Transferd::Api::TransferResponse] event of the transfer
     # @return [String] error description, or `unknown error`
     def error_description(event)
       texts = [event.error&.description, event.sessionInfo&.errorDesc, event.transferInfo&.errorDescription]
-      texts.map { |text| text.to_s.strip }.find { |text| !text.empty? } || 'unknown error'
+      mask_secrets(texts.map { |text| text.to_s.strip }.find { |text| !text.empty? } || 'unknown error')
     end
 
     # Get the transfer spec from the response of the Node API (`upload_setup`), and raise an exception on error.

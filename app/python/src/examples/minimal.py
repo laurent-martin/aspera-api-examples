@@ -21,7 +21,7 @@ import grpc
 import transferd_pb2 as transferd
 import transferd_pb2_grpc as transferd_grpc
 
-from utils.configuration import Configuration
+from utils.configuration import Configuration, mask_secrets
 
 # address of the gRPC API, set in the default configuration file of the SDK: etc/transferd.json
 DAEMON_ADDRESS = '127.0.0.1:55002'
@@ -75,7 +75,8 @@ try:
                 break
             if event.status in (transferd.FAILED, transferd.CANCELED, transferd.UNKNOWN_STATUS):
                 # the cause of an error is in error, or else in transferInfo
-                raise RuntimeError(f'Transfer failed: {event.error.description or event.transferInfo.errorDescription}')
+                cause = event.error.description or event.transferInfo.errorDescription
+                raise RuntimeError(f'Transfer failed: {mask_secrets(cause)}')
         else:
             # no break: the stream ended before the end of the transfer
             raise RuntimeError('Transfer monitoring ended before transfer completion')

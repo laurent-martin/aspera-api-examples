@@ -4,7 +4,7 @@ use crate::transferd::transfer_service_client::TransferServiceClient;
 use crate::transferd::{
     InstanceInfoRequest, TransferConfig, TransferRequest, TransferResponse, TransferStatus, TransferType,
 };
-use crate::utils::configuration::{Configuration, log_dump};
+use crate::utils::configuration::{Configuration, log_dump, mask_secrets};
 use anyhow::{Context, Result, anyhow, bail};
 use log::Level::Debug;
 use serde_json::{Value, json};
@@ -41,7 +41,8 @@ pub struct TransferClient<'a> {
     configured_port: u16,
     server_port: u16,
     daemon_process: Option<Child>,
-    transfer_service: Option<TransferServiceClient<Channel>>,
+    /// client of the daemon API, once started: to call it directly
+    pub transfer_service: Option<TransferServiceClient<Channel>>,
     daemon_name: String,
     /// folder of the configuration, output and logs of the daemon: a new one for each start
     daemon_folder: PathBuf,
@@ -312,7 +313,7 @@ fn monitoring_error(status: Status) -> anyhow::Error {
 ///
 /// # Arguments
 /// * `event` - event of the transfer
-fn check_status(event: &TransferResponse) -> Result<()> {
+pub fn check_status(event: &TransferResponse) -> Result<()> {
     match event.status() {
         TransferStatus::Failed | TransferStatus::Canceled => {
             bail!("Transfer failed: {}", error_description(event))
@@ -361,24 +362,26 @@ fn log_status(status: TransferStatus, average_rate_kbps: i64) {
 /// Get the first non-empty error description in an event.
 ///
 /// `error` is empty on session errors: the cause is in session or transfer information.
+/// Secrets are hidden: the error of an invalid transfer spec contains the transfer spec.
 ///
 /// # Arguments
 /// * `event` - event of the transfer
 ///
 /// # Returns
 /// Error description, or `unknown error`
-fn error_description(event: &TransferResponse) -> &str {
+fn error_description(event: &TransferResponse) -> String {
     let texts = [
         event.error.as_ref().map(|error| &error.description),
         event.session_info.as_ref().map(|info| &info.error_desc),
         event.transfer_info.as_ref().map(|info| &info.error_description),
     ];
-    texts
+    let description = texts
         .into_iter()
         .flatten()
         .map(|text| text.trim())
         .find(|text| !text.is_empty())
-        .unwrap_or("unknown error")
+        .unwrap_or("unknown error");
+    mask_secrets(description)
 }
 
 /// Get the transfer spec from the response of the Node API (`upload_setup`), and return an error on failure.

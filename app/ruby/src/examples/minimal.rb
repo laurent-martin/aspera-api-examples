@@ -70,8 +70,8 @@ begin
     Utils.log.info("Transfer: #{event.status} #{event.transferInfo&.bytesTransferred.to_i} bytes")
     if %i[FAILED CANCELED UNKNOWN_STATUS].include?(event.status)
       # the cause of an error is in error, or else in transferInfo
-      descriptions = [event.error&.description, event.transferInfo&.errorDescription]
-      raise "Transfer failed: #{descriptions.find { |text| !text.to_s.empty? }}"
+      cause = [event.error&.description, event.transferInfo&.errorDescription].find { |text| !text.to_s.empty? }
+      raise "Transfer failed: #{Utils.mask_secrets(cause.to_s)}"
     end
     event.status == :COMPLETED
   end

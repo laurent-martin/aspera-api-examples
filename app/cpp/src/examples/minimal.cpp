@@ -77,11 +77,15 @@ void transfer(const utils::Configuration& config, const std::string& daemon_out)
         if (status == trapi::FAILED || status == trapi::CANCELED || status == trapi::UNKNOWN_STATUS) {
             // the cause of an error is in error, or else in transferInfo
             const std::string& error = event.error().description();
-            throw std::runtime_error("Transfer failed: " +
-                                     (error.empty() ? event.transferinfo().errordescription() : error));
+            const std::string& cause = error.empty() ? event.transferinfo().errordescription() : error;
+            throw std::runtime_error("Transfer failed: " + utils::mask_secrets(cause));
         }
     }
     // the stream ended before the end of the transfer
+    const grpc::Status status = events->Finish();
+    if (!status.ok()) {
+        throw std::runtime_error("Transfer monitoring failed: " + status.error_message());
+    }
     throw std::runtime_error("Transfer monitoring ended before transfer completion");
 }
 

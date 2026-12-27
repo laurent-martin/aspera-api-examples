@@ -15,6 +15,8 @@ public class Configuration
 {
     // file with the paths of the project, relative to the main folder
     private const string PathsFileRel = "config/paths.yaml";
+    // extension of the executables on Windows
+    private const string ExeExtension = ".exe";
     // environment variable with the main folder of the repository, optional
     private const string DirTopVar = "DIR_TOP";
     // values of `misc.level` in the configuration file
@@ -115,6 +117,7 @@ public class Configuration
 
     /// <summary>
     /// Get the path of an item of the project, from the paths file.
+    /// On Windows, executables have the extension <c>.exe</c>: it is added if needed.
     /// </summary>
     /// <param name="name">name of the item in the paths file</param>
     /// <returns>absolute path of the item, that must exist</returns>
@@ -125,11 +128,15 @@ public class Configuration
             throw new KeyNotFoundException($"Path not found in {PathsFileRel}: {name}");
         }
         var itemPath = Path.Combine(_topFolder, relativePath);
-        if (!Path.Exists(itemPath))
+        if (Path.Exists(itemPath))
         {
-            throw new FileNotFoundException($"File not found: {itemPath}");
+            return itemPath;
         }
-        return itemPath;
+        if (Path.Exists(itemPath + ExeExtension))
+        {
+            return itemPath + ExeExtension;
+        }
+        throw new FileNotFoundException($"File not found: {itemPath}");
     }
 
     /// <summary>

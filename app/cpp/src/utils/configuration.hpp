@@ -112,6 +112,9 @@ public:
     }
 
     /// @brief Get the path of an item of the project, from the paths file.
+    ///
+    /// On Windows, executables have the extension `.exe`: it is added if needed.
+    ///
     /// @param name name of the item in the paths file
     /// @return absolute path of the item, that must exist
     std::filesystem::path get_path(const std::string& name) const;

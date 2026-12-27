@@ -12,6 +12,8 @@ import yaml
 
 # file with the paths of the project, relative to the main folder
 PATHS_FILE_REL = 'config/paths.yaml'
+# extension of the executables on Windows
+EXE_EXTENSION = '.exe'
 # environment variable with the main folder of the repository, optional
 DIR_TOP_VAR = 'DIR_TOP'
 # values of `misc.level` in the configuration file
@@ -91,15 +93,19 @@ class Configuration:
         """
         Get the path of an item of the project, from the paths file.
 
+        On Windows, executables have the extension `.exe`: it is added if needed.
+
         :param name: name of the item in the paths file
         :return: absolute path of the item, that must exist
         """
         if name not in self._paths:
             raise KeyError(f'Path not found in {PATHS_FILE_REL}: {name}')
         item_path = os.path.join(self._top_folder, self._paths[name])
-        if not os.path.exists(item_path):
-            raise FileNotFoundError(f'File not found: {item_path}')
-        return item_path
+        if os.path.exists(item_path):
+            return item_path
+        if os.path.exists(item_path + EXE_EXTENSION):
+            return item_path + EXE_EXTENSION
+        raise FileNotFoundError(f'File not found: {item_path}')
 
     def add_sources(self, t_spec, path):
         """

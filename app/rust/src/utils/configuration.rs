@@ -16,6 +16,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 /// file with the paths of the project, relative to the main folder
 const PATHS_FILE_REL: &str = "config/paths.yaml";
+/// extension of the executables on Windows
+const EXE_EXTENSION: &str = ".exe";
 /// environment variable with the main folder of the repository, optional
 const DIR_TOP_VAR: &str = "DIR_TOP";
 /// end of the names of secrets, case-insensitive
@@ -130,6 +132,8 @@ impl Configuration {
 
     /// Get the path of an item of the project, from the paths file.
     ///
+    /// On Windows, executables have the extension `.exe`: it is added if needed.
+    ///
     /// # Arguments
     /// * `name` - name of the item in the paths file
     ///
@@ -140,10 +144,14 @@ impl Configuration {
             .as_str()
             .with_context(|| format!("Path not found in {PATHS_FILE_REL}: {name}"))?;
         let item_path = self.top_folder.join(relative_path);
-        if !item_path.exists() {
-            bail!("File not found: {}", item_path.display());
+        if item_path.exists() {
+            return Ok(item_path);
         }
-        Ok(item_path)
+        let exe_path = self.top_folder.join(format!("{relative_path}{EXE_EXTENSION}"));
+        if exe_path.exists() {
+            return Ok(exe_path);
+        }
+        bail!("File not found: {}", item_path.display())
     }
 
     /// Add the files to transfer, from the command line arguments, to the transfer spec.

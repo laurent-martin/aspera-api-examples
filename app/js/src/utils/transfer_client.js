@@ -11,7 +11,7 @@ import { promisify } from 'node:util';
 import grpc from '@grpc/grpc-js';
 import protoLoader from '@grpc/proto-loader';
 
-import { logDump, logger } from './configuration.js';
+import { logDump, logger, maskSecrets } from './configuration.js';
 
 const ASCP_LOG_FILE = 'aspera-scp-transfer.log';
 // default port of transferd if not specified in URL
@@ -40,7 +40,8 @@ export class TransferClient {
     #configuredPort;
     #serverPort;
     #daemonProcess = null;
-    #transferService = null;
+    // client of the daemon API, once started: to call it directly
+    transferService = null;
     #daemonName;
     // folder of the configuration, output and logs of the daemon: a new one for each start
     #daemonFolder = null;
@@ -175,7 +176,7 @@ export class TransferClient {
         const transferd = grpc.loadPackageDefinition(proto).transferd.api;
         // closed by `shutdown`, also on error
         const service = new transferd.TransferService(channelAddress, grpc.credentials.createInsecure());
-        this.#transferService = service;
+        this.transferService = service;
         try {
             const metadata = new grpc.Metadata({ waitForReady: true });
             const options = { deadline: Date.now() + CONNECT_TIMEOUT_SEC * 1000 };
@@ -193,7 +194,7 @@ export class TransferClient {
      * Start the daemon and connect to it, if not already done.
      */
     async startup() {
-        if (this.#transferService !== null) {
+        if (this.transferService !== null) {
             return;
         }
         try {
@@ -212,8 +213,8 @@ export class TransferClient {
      * A killed daemon does not delete its port file.
      */
     async shutdown() {
-        this.#transferService?.close();
-        this.#transferService = null;
+        this.transferService?.close();
+        this.transferService = null;
         if (this.#daemonProcess !== null) {
             logger.info('Stopping daemon');
             await stopProcess(this.#daemonProcess);
@@ -238,7 +239,7 @@ export class TransferClient {
             transferSpec: JSON.stringify(transferSpec),
         };
         // start the transfer: the daemon sends an event on each change, until the end of the transfer
-        const events = this.#transferService.startTransferWithMonitor(transferRequest);
+        const events = this.transferService.startTransferWithMonitor(transferRequest);
         try {
             for await (const event of events) {
                 logStatus(event.status, event.transferInfo?.averageRateKbps ?? 0);
@@ -265,7 +266,7 @@ export class TransferClient {
  * Throw an exception if the transfer status is failed, canceled or unknown.
  * @param {object} event event of the transfer
  */
-function checkStatus(event) {
+export function checkStatus(event) {
     if (['FAILED', 'CANCELED'].includes(event.status)) {
         throw new Error(`Transfer failed: ${errorDescription(event)}`);
     }
@@ -309,12 +310,13 @@ function logStatus(status, averageRateKbps) {
  * Get the first non-empty error description in an event.
  *
  * `error` is empty on session errors: the cause is in session or transfer information.
+ * Secrets are hidden: the error of an invalid transfer spec contains the transfer spec.
  * @param {object} event event of the transfer
  * @returns {string} error description, or `unknown error`
  */
 function errorDescription(event) {
     const texts = [event.error?.description, event.sessionInfo?.errorDesc, event.transferInfo?.errorDescription];
-    return texts.map((text) => text?.trim()).find(Boolean) ?? 'unknown error';
+    return maskSecrets(texts.map((text) => text?.trim()).find(Boolean) ?? 'unknown error');
 }
 
 /**

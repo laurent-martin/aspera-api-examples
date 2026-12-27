@@ -144,11 +144,11 @@ func run() error {
 			return nil
 		case transferd.TransferStatus_FAILED, transferd.TransferStatus_CANCELED, transferd.TransferStatus_UNKNOWN_STATUS:
 			// the cause of an error is in error, or else in transferInfo
-			description := event.GetError().GetDescription()
-			if description == "" {
-				description = event.GetTransferInfo().GetErrorDescription()
+			cause := event.GetError().GetDescription()
+			if cause == "" {
+				cause = event.GetTransferInfo().GetErrorDescription()
 			}
-			return fmt.Errorf("Transfer failed: %s", description)
+			return fmt.Errorf("Transfer failed: %s", utils.MaskSecrets(cause))
 		}
 	}
 }

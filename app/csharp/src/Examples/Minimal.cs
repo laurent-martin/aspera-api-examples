@@ -113,12 +113,13 @@ internal static class Minimal
                     is TransferStatus.Failed or TransferStatus.Canceled or TransferStatus.UnknownStatus)
                 {
                     // the cause of an error is in error, or else in transferInfo
-                    var description = transferEvent.Error?.Description;
-                    if (string.IsNullOrEmpty(description))
+                    var cause = transferEvent.Error?.Description;
+                    if (string.IsNullOrEmpty(cause))
                     {
-                        description = transferEvent.TransferInfo?.ErrorDescription;
+                        cause = transferEvent.TransferInfo?.ErrorDescription;
                     }
-                    throw new InvalidOperationException($"Transfer failed: {description}");
+                    throw new InvalidOperationException(
+                        $"Transfer failed: {Configuration.MaskSecrets(cause ?? "")}");
                 }
             }
             // no return: the stream ended before the end of the transfer

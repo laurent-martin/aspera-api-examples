@@ -20,7 +20,7 @@ import grpc  # noqa: E402
 import transferd_pb2 as transferd  # noqa: E402
 import transferd_pb2_grpc as transferd_grpc  # noqa: E402
 
-from utils.configuration import log_dump  # noqa: E402
+from utils.configuration import log_dump, mask_secrets  # noqa: E402
 
 ASCP_LOG_FILE = 'aspera-scp-transfer.log'
 # default port of transferd if not specified in URL
@@ -56,7 +56,8 @@ class TransferClient:
         self._server_port = self._configured_port
         self._daemon_process = None
         self._channel = None
-        self._transfer_service = None
+        # client of the daemon API, once started: to call it directly
+        self.transfer_service = None
         self._daemon_name = os.path.basename(config.get_path('sdk_daemon'))
         # folder of the configuration, output and logs of the daemon: a new one for each start
         self._daemon_folder = None
@@ -159,12 +160,12 @@ class TransferClient:
             raise RuntimeError(f'Failed to connect to daemon: {channel_address}') from e
         # with a fixed port, another daemon may already use the port: then ours exited
         self.check_daemon_running()
-        self._transfer_service = service
+        self.transfer_service = service
         log.info('Connected to daemon: %s', channel_address)
 
     def startup(self):
         """Start the daemon and connect to it, if not already done."""
-        if self._transfer_service is not None:
+        if self.transfer_service is not None:
             return
         try:
             self.start_daemon()
@@ -180,7 +181,7 @@ class TransferClient:
 
         A killed daemon does not delete its port file.
         """
-        self._transfer_service = None
+        self.transfer_service = None
         if self._channel is not None:
             self._channel.close()
             self._channel = None
@@ -206,7 +207,7 @@ class TransferClient:
             transferSpec=json.dumps(transfer_spec),
         )
         # start the transfer: the daemon sends an event on each change, until the end of the transfer
-        events = self._transfer_service.StartTransferWithMonitor(transfer_request)
+        events = self.transfer_service.StartTransferWithMonitor(transfer_request)
         try:
             for event in events:
                 status = event.status
@@ -271,12 +272,13 @@ def error_description(event):
     Get the first non-empty error description in an event.
 
     `error` is empty on session errors: the cause is in session or transfer information.
+    Secrets are hidden: the error of an invalid transfer spec contains the transfer spec.
 
     :param event: event of the transfer
     :return: error description, or `unknown error`
     """
     texts = (event.error.description, event.sessionInfo.errorDesc, event.transferInfo.errorDescription)
-    return next((text.strip() for text in texts if text.strip()), 'unknown error')
+    return mask_secrets(next((text.strip() for text in texts if text.strip()), 'unknown error'))
 
 
 def transfer_spec_from_setup(response_data):

@@ -18,12 +18,8 @@
 #include <thread>
 #include <vector>
 
-// stub code generated from transferd.proto
-#include "transferd.grpc.pb.h"
-
 namespace utils {
 namespace process = boost::process;
-namespace trapi = transferd::api;
 using Clock = std::chrono::steady_clock;
 
 namespace {
@@ -45,6 +41,7 @@ const std::map<std::string, int> ASCP_LEVELS = {{"info", 0}, {"debug", 1}, {"tra
 /// @brief Get the first non-empty error description in an event.
 ///
 /// `error` is empty on session errors: the cause is in session or transfer information.
+/// Secrets are hidden: the error of an invalid transfer spec contains the transfer spec.
 ///
 /// @param event event of the transfer
 /// @return error description, or `unknown error`
@@ -53,7 +50,7 @@ std::string error_description(const trapi::TransferResponse& event) {
          {event.error().description(), event.sessioninfo().errordesc(), event.transferinfo().errordescription()}) {
         const std::string trimmed = boost::algorithm::trim_copy(text);
         if (!trimmed.empty()) {
-            return trimmed;
+            return mask_secrets(trimmed);
         }
     }
     return "unknown error";
@@ -68,17 +65,6 @@ void log_status(const trapi::TransferStatus status, const std::int64_t average_r
         rate << " " << std::fixed << std::setprecision(1) << static_cast<double>(average_rate_kbps) / 1000 << " Mbps";
     }
     LOGGER(info) << "Transfer: " << trapi::TransferStatus_Name(status) << rate.str();
-}
-
-/// @brief Throw an exception if the transfer status is failed, canceled or unknown.
-/// @param event event of the transfer
-void check_status(const trapi::TransferResponse& event) {
-    if (event.status() == trapi::FAILED || event.status() == trapi::CANCELED) {
-        throw std::runtime_error("Transfer failed: " + error_description(event));
-    }
-    if (event.status() == trapi::UNKNOWN_STATUS) {
-        throw std::runtime_error("Transfer status unknown: " + error_description(event));
-    }
 }
 
 /// @brief Stop the daemon: send SIGINT, and kill it if it does not stop in time.
@@ -106,6 +92,15 @@ void stop_process(process::process& daemon) {
     }
 }
 }  // namespace
+
+void check_status(const trapi::TransferResponse& event) {
+    if (event.status() == trapi::FAILED || event.status() == trapi::CANCELED) {
+        throw std::runtime_error("Transfer failed: " + error_description(event));
+    }
+    if (event.status() == trapi::UNKNOWN_STATUS) {
+        throw std::runtime_error("Transfer status unknown: " + error_description(event));
+    }
+}
 
 void create_private_folder(const std::filesystem::path& folder) {
     std::filesystem::create_directory(folder);
@@ -163,12 +158,11 @@ json::object transfer_spec_from_setup(const json::value& response_data) {
     return transfer_spec->as_object();
 }
 
-// process of the daemon and connection to it
+// process of the daemon
 struct TransferClient::Daemon {
     // used by the process: declared before it
     boost::asio::io_context io_context;
     std::unique_ptr<process::process> process;
-    std::unique_ptr<trapi::TransferService::Stub> service;
 };
 
 TransferClient::TransferClient(const Configuration& config)
@@ -183,6 +177,8 @@ TransferClient::TransferClient(const Configuration& config)
 }
 
 TransferClient::~TransferClient() { shutdown(); }
+
+trapi::TransferService::Stub* TransferClient::transfer_service() const { return _transfer_service.get(); }
 
 void TransferClient::create_config_file(const std::string& conf_file) const {
     json::object config_info = {
@@ -291,12 +287,12 @@ void TransferClient::connect_to_daemon() {
     if (!status.ok()) {
         throw std::runtime_error("Failed to connect to daemon: " + channel_address);
     }
-    _daemon->service = std::move(service);
+    _transfer_service = std::move(service);
     LOGGER(info) << "Connected to daemon: " << channel_address;
 }
 
 void TransferClient::startup() {
-    if (_daemon->service) {
+    if (_transfer_service) {
         return;
     }
     try {
@@ -311,7 +307,7 @@ void TransferClient::startup() {
 
 void TransferClient::shutdown() {
     // this also closes the connection
-    _daemon->service.reset();
+    _transfer_service.reset();
     if (_daemon->process) {
         LOGGER(info) << "Stopping daemon";
         stop_process(*_daemon->process);
@@ -334,7 +330,7 @@ void TransferClient::start_transfer_and_wait(const json::object& transfer_spec) 
     // the destructor of the context stops monitoring, if the stream is still open
     grpc::ClientContext context;
     // start the transfer: the daemon sends an event on each change, until the end of the transfer
-    const auto events = _daemon->service->StartTransferWithMonitor(&context, transfer_request);
+    const auto events = _transfer_service->StartTransferWithMonitor(&context, transfer_request);
     trapi::TransferResponse event;
     while (events->Read(&event)) {
         log_status(event.status(), event.transferinfo().averageratekbps());

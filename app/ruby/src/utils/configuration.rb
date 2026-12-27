@@ -13,6 +13,8 @@ require 'yaml'
 module Utils
   # file with the paths of the project, relative to the main folder
   PATHS_FILE_REL = 'config/paths.yaml'
+  # extension of the executables on Windows
+  EXE_EXTENSION = '.exe'
   # environment variable with the main folder of the repository, optional
   DIR_TOP_VAR = 'DIR_TOP'
   # values of `misc.level` in the configuration file
@@ -79,15 +81,18 @@ module Utils
 
     # Get the path of an item of the project, from the paths file.
     #
+    # On Windows, executables have the extension `.exe`: it is added if needed.
+    #
     # @param name [String] name of the item in the paths file
     # @return [String] absolute path of the item, that must exist
     def get_path(name)
       raise KeyError, "Path not found in #{PATHS_FILE_REL}: #{name}" unless @paths.key?(name)
 
       item_path = File.join(@top_folder, @paths[name])
-      raise "File not found: #{item_path}" unless File.exist?(item_path)
+      return item_path if File.exist?(item_path)
+      return item_path + EXE_EXTENSION if File.exist?(item_path + EXE_EXTENSION)
 
-      item_path
+      raise "File not found: #{item_path}"
     end
 
     # Add the files to transfer, from the command line arguments, to the transfer spec.

@@ -1,5 +1,7 @@
 package examples;
 
+import static utils.Configuration.maskSecrets;
+
 import com.ibm.software.aspera.transferd.api.TransferServiceGrpc;
 import com.ibm.software.aspera.transferd.api.Transferd;
 import io.grpc.Grpc;
@@ -104,11 +106,11 @@ public final class Minimal {
                         || status == Transferd.TransferStatus.CANCELED
                         || status == Transferd.TransferStatus.UNKNOWN_STATUS) {
                     // the cause of an error is in error, or else in transferInfo
-                    String description = event.getError().getDescription();
-                    if (description.isEmpty()) {
-                        description = event.getTransferInfo().getErrorDescription();
+                    String cause = event.getError().getDescription();
+                    if (cause.isEmpty()) {
+                        cause = event.getTransferInfo().getErrorDescription();
                     }
-                    throw new IOException("Transfer failed: " + description);
+                    throw new IOException("Transfer failed: " + maskSecrets(cause));
                 }
             } while (status != Transferd.TransferStatus.COMPLETED);
         } finally {

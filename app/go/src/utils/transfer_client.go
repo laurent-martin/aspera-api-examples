@@ -60,9 +60,10 @@ type TransferClient struct {
 	serverPort     int
 	daemonProcess  *exec.Cmd
 	// closed when the daemon exits
-	daemonExited    chan struct{}
-	channel         *grpc.ClientConn
-	transferService transferd.TransferServiceClient
+	daemonExited chan struct{}
+	channel      *grpc.ClientConn
+	// client of the daemon API, once started: to call it directly
+	TransferService transferd.TransferServiceClient
 	daemonPath      string
 	daemonName      string
 	// folder of the configuration, output and logs of the daemon: a new one for each start
@@ -273,14 +274,14 @@ func (t *TransferClient) connectToDaemon() error {
 	if err != nil {
 		return fmt.Errorf("Failed to connect to daemon: %s", channelAddress)
 	}
-	t.transferService = service
+	t.TransferService = service
 	slog.Info(fmt.Sprintf("Connected to daemon: %s", channelAddress))
 	return nil
 }
 
 // Startup starts the daemon and connects to it, if not already done.
 func (t *TransferClient) Startup() error {
-	if t.transferService != nil {
+	if t.TransferService != nil {
 		return nil
 	}
 	err := t.startDaemon()
@@ -298,7 +299,7 @@ func (t *TransferClient) Startup() error {
 //
 // A killed daemon does not delete its port file.
 func (t *TransferClient) Shutdown() {
-	t.transferService = nil
+	t.TransferService = nil
 	if t.channel != nil {
 		t.channel.Close()
 		t.channel = nil
@@ -331,7 +332,7 @@ func (t *TransferClient) StartTransferAndWait(transferSpec map[string]any) error
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	// start the transfer: the daemon sends an event on each change, until the end of the transfer
-	events, err := t.transferService.StartTransferWithMonitor(ctx, &transferd.TransferRequest{
+	events, err := t.TransferService.StartTransferWithMonitor(ctx, &transferd.TransferRequest{
 		TransferType: transferd.TransferType_FILE_REGULAR,
 		Config:       &transferd.TransferConfig{},
 		TransferSpec: string(transferSpecJSON),
@@ -348,7 +349,7 @@ func (t *TransferClient) StartTransferAndWait(transferSpec map[string]any) error
 			return fmt.Errorf("Transfer monitoring failed: %s", status.Convert(err).Message())
 		}
 		logStatus(event.GetStatus(), event.GetTransferInfo().GetAverageRateKbps())
-		if err := checkStatus(event); err != nil {
+		if err := CheckStatus(event); err != nil {
 			return err
 		}
 		if event.GetStatus() == transferd.TransferStatus_COMPLETED {
@@ -357,11 +358,11 @@ func (t *TransferClient) StartTransferAndWait(transferSpec map[string]any) error
 	}
 }
 
-// checkStatus returns an error if the transfer status is failed, canceled or unknown.
+// CheckStatus returns an error if the transfer status is failed, canceled or unknown.
 //
 // Parameters:
 //   - event: event of the transfer
-func checkStatus(event *transferd.TransferResponse) error {
+func CheckStatus(event *transferd.TransferResponse) error {
 	switch event.GetStatus() {
 	case transferd.TransferStatus_FAILED, transferd.TransferStatus_CANCELED:
 		return fmt.Errorf("Transfer failed: %s", errorDescription(event))
@@ -411,6 +412,7 @@ func logStatus(transferStatus transferd.TransferStatus, averageRateKbps int64) {
 // errorDescription gets the first non-empty error description in an event.
 //
 // `error` is empty on session errors: the cause is in session or transfer information.
+// Secrets are hidden: the error of an invalid transfer spec contains the transfer spec.
 //
 // Parameters:
 //   - event: event of the transfer
@@ -423,7 +425,7 @@ func errorDescription(event *transferd.TransferResponse) string {
 		event.GetTransferInfo().GetErrorDescription(),
 	} {
 		if text = strings.TrimSpace(text); text != "" {
-			return text
+			return MaskSecrets(text)
 		}
 	}
 	return "unknown error"

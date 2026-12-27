@@ -1,6 +1,7 @@
 package utils;
 
 import static utils.Configuration.logDump;
+import static utils.Configuration.maskSecrets;
 
 import com.ibm.software.aspera.transferd.api.TransferServiceGrpc;
 import com.ibm.software.aspera.transferd.api.Transferd;
@@ -56,6 +57,7 @@ public final class TransferClient implements AutoCloseable {
     private int serverPort;
     private Process daemonProcess;
     private ManagedChannel channel;
+    // client of the daemon API, once started: to call it directly
     private TransferServiceGrpc.TransferServiceBlockingV2Stub transferService;
     private final String daemonName;
     // folder of the configuration, output and logs of the daemon: a new one for each start
@@ -80,7 +82,7 @@ public final class TransferClient implements AutoCloseable {
     }
 
     /**
-     * Get the client of the daemon API, for the calls that this class does not have.
+     * Get the client of the daemon API, once started: to call it directly.
      *
      * @return gRPC client, or null if not started: see {@link #startup}
      */
@@ -377,20 +379,21 @@ public final class TransferClient implements AutoCloseable {
     /**
      * Get the first non-empty error description in an event.
      *
-     * <p>{@code error} is empty on session errors: the cause is in session or transfer information.
+     * <p>{@code error} is empty on session errors: the cause is in session or transfer information. Secrets are hidden:
+     * the error of an invalid transfer spec contains the transfer spec.
      *
      * @param event event of the transfer
      * @return error description, or {@code unknown error}
      */
     private static String errorDescription(Transferd.TransferResponse event) {
-        return Stream.of(
+        return maskSecrets(Stream.of(
                 event.getError().getDescription(),
                 event.getSessionInfo().getErrorDesc(),
                 event.getTransferInfo().getErrorDescription())
                 .filter(text -> !text.isBlank())
                 .map(String::strip)
                 .findFirst()
-                .orElse("unknown error");
+                .orElse("unknown error"));
     }
 
     /**

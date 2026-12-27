@@ -147,6 +147,7 @@
   ],
   "get_path": [
     { "name": "main_config", "expected_end": "config/config.yaml" },
+    { "name": "executable", "expected_end": "config/executable.exe" },
     { "name": "missing_file", "error": "File not found: " },
     { "name": "other", "error": "Path not found in config/paths.yaml: other" }
   ]

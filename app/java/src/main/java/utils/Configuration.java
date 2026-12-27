@@ -33,6 +33,8 @@ public final class Configuration {
     private static final List<Logger> SAMPLE_LOGGERS = List.of(Logger.getLogger("examples"), Logger.getLogger("utils"));
     // file with the paths of the project, relative to the main folder
     private static final String PATHS_FILE_REL = "config/paths.yaml";
+    // extension of the executables on Windows
+    private static final String EXE_EXTENSION = ".exe";
     // environment variable with the main folder of the repository, optional
     private static final String DIR_TOP_VAR = "DIR_TOP";
     // values of `misc.level` in the configuration file
@@ -154,6 +156,8 @@ public final class Configuration {
     /**
      * Get the path of an item of the project, from the paths file.
      *
+     * <p>On Windows, executables have the extension {@code .exe}: it is added if needed.
+     *
      * @param name name of the item in the paths file
      * @return absolute path of the item, that must exist
      * @throws FileNotFoundException if the item does not exist
@@ -163,10 +167,14 @@ public final class Configuration {
             throw new NoSuchElementException("Path not found in " + PATHS_FILE_REL + ": " + name);
         }
         Path itemPath = topFolder.resolve(paths.get(name));
-        if (!Files.exists(itemPath)) {
-            throw new FileNotFoundException("File not found: " + itemPath);
+        if (Files.exists(itemPath)) {
+            return itemPath;
         }
-        return itemPath;
+        Path exePath = Path.of(itemPath + EXE_EXTENSION);
+        if (Files.exists(exePath)) {
+            return exePath;
+        }
+        throw new FileNotFoundException("File not found: " + itemPath);
     }
 
     /**

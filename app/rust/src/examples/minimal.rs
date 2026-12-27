@@ -6,7 +6,7 @@
 use anyhow::{Result, bail};
 use samples::transferd::transfer_service_client::TransferServiceClient;
 use samples::transferd::{TransferConfig, TransferRequest, TransferStatus, TransferType};
-use samples::utils::configuration::Configuration;
+use samples::utils::configuration::{Configuration, mask_secrets};
 use serde_json::{Value, json};
 use std::env;
 use std::fs::File;
@@ -100,12 +100,12 @@ async fn transfer(config: &Configuration, daemon_out: &Path) -> Result<()> {
             TransferStatus::Completed => return Ok(()),
             TransferStatus::Failed | TransferStatus::Canceled | TransferStatus::UnknownStatus => {
                 // the cause of an error is in error, or else in transferInfo
-                let description = event
+                let cause = event
                     .error
                     .map(|error| error.description)
                     .filter(|text| !text.is_empty())
                     .unwrap_or(transfer_info.error_description);
-                bail!("Transfer failed: {description}");
+                bail!("Transfer failed: {}", mask_secrets(&cause));
             }
             _ => {}
         }

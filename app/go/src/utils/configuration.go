@@ -23,6 +23,8 @@ import (
 const (
 	// file with the paths of the project, relative to the main folder
 	pathsFileRel = "config/paths.yaml"
+	// extension of the executables on Windows
+	exeExtension = ".exe"
 	// environment variable with the main folder of the repository, optional
 	dirTopVar = "DIR_TOP"
 	// end of the names of secrets, case-insensitive
@@ -151,6 +153,8 @@ func (c *Configuration) Params(section string, names ...string) (map[string]stri
 
 // GetPath gets the path of an item of the project, from the paths file.
 //
+// On Windows, executables have the extension `.exe`: it is added if needed.
+//
 // Parameters:
 //   - name: name of the item in the paths file
 //
@@ -161,10 +165,13 @@ func (c *Configuration) GetPath(name string) (string, error) {
 		return "", fmt.Errorf("Path not found in %s: %s", pathsFileRel, name)
 	}
 	itemPath := filepath.Join(c.topFolder, relativePath)
-	if _, err := os.Stat(itemPath); err != nil {
-		return "", fmt.Errorf("File not found: %s", itemPath)
+	if _, err := os.Stat(itemPath); err == nil {
+		return itemPath, nil
 	}
-	return itemPath, nil
+	if _, err := os.Stat(itemPath + exeExtension); err == nil {
+		return itemPath + exeExtension, nil
+	}
+	return "", fmt.Errorf("File not found: %s", itemPath)
 }
 
 // AddSources adds the files to transfer, from the command line arguments, to the transfer spec.

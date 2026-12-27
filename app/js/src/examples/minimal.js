@@ -15,7 +15,7 @@ import { promisify } from 'node:util';
 import grpc from '@grpc/grpc-js';
 import protoLoader from '@grpc/proto-loader';
 
-import { Configuration, logger } from '../utils/configuration.js';
+import { Configuration, logger, maskSecrets } from '../utils/configuration.js';
 
 // address of the gRPC API, set in the default configuration file of the SDK: etc/transferd.json
 const DAEMON_ADDRESS = '127.0.0.1:55002';
@@ -76,7 +76,8 @@ try {
         }
         if (['FAILED', 'CANCELED', 'UNKNOWN_STATUS'].includes(event.status)) {
             // the cause of an error is in error, or else in transferInfo
-            throw new Error(`Transfer failed: ${event.error?.description || event.transferInfo?.errorDescription}`);
+            const cause = event.error?.description || (event.transferInfo?.errorDescription ?? '');
+            throw new Error(`Transfer failed: ${maskSecrets(cause)}`);
         }
     }
     if (!completed) {

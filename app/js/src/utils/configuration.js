@@ -11,6 +11,8 @@ import winston from 'winston';
 
 // file with the paths of the project, relative to the main folder
 const PATHS_FILE_REL = 'config/paths.yaml';
+// extension of the executables on Windows
+const EXE_EXTENSION = '.exe';
 // environment variable with the main folder of the repository, optional
 const DIR_TOP_VAR = 'DIR_TOP';
 // values of `misc.level` in the configuration file, by priority
@@ -94,6 +96,8 @@ export class Configuration {
 
     /**
      * Get the path of an item of the project, from the paths file.
+     *
+     * On Windows, executables have the extension `.exe`: it is added if needed.
      * @param {string} name name of the item in the paths file
      * @returns {string} absolute path of the item, that must exist
      */
@@ -102,10 +106,13 @@ export class Configuration {
             throw new Error(`Path not found in ${PATHS_FILE_REL}: ${name}`);
         }
         const itemPath = path.join(this.#topFolder, this.#paths[name]);
-        if (!fs.existsSync(itemPath)) {
-            throw new Error(`File not found: ${itemPath}`);
+        if (fs.existsSync(itemPath)) {
+            return itemPath;
         }
-        return itemPath;
+        if (fs.existsSync(itemPath + EXE_EXTENSION)) {
+            return itemPath + EXE_EXTENSION;
+        }
+        throw new Error(`File not found: ${itemPath}`);
     }
 
     /**
