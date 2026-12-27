@@ -44,7 +44,9 @@ public final class Faspex5 {
                     Map.entry("client_id", config.param("faspex5", "client_id")),
                     Map.entry("client_secret", config.param("faspex5", "client_secret")),
                     Map.entry("iss", config.param("faspex5", "client_id")),
+                    // for Faspex, the audience is also the client ID
                     Map.entry("aud", config.param("faspex5", "client_id")),
+                    // `user:` asks for a token of this user
                     Map.entry("sub", "user:" + config.param("faspex5", "username"))));
             faspexApi.setDefaultScope();
 
@@ -58,6 +60,8 @@ public final class Faspex5 {
                                     .put("name", config.param("faspex5", "username")))));
 
             LOGGER.info("Getting transfer spec");
+            // the list of files is needed twice: here by Faspex, and below, in the transfer spec, by the
+            // Transfer Daemon
             JSONObject uploadRequest = new JSONObject();
             config.addSources(uploadRequest, "paths");
             // transfer_type=connect: transfer spec for a web client, also usable by the Transfer Daemon

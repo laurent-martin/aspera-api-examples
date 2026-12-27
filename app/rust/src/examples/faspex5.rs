@@ -40,7 +40,9 @@ async fn run(config: &Configuration, transfer_client: &mut TransferClient<'_>) -
         client_id: config.param("faspex5", "client_id", None)?,
         client_secret: config.param("faspex5", "client_secret", None)?,
         iss: config.param("faspex5", "client_id", None)?,
+        // for Faspex, the audience is also the client ID
         aud: config.param("faspex5", "client_id", None)?,
+        // `user:` asks for a token of this user
         sub: format!("user:{}", config.param("faspex5", "username", None)?),
         org: None,
     })?;
@@ -64,6 +66,7 @@ async fn run(config: &Configuration, transfer_client: &mut TransferClient<'_>) -
         .context("No package identifier in response")?;
 
     log::info!("Getting transfer spec");
+    // the list of files is needed twice: here by Faspex, and below, in the transfer spec, by the Transfer Daemon
     let mut upload_request = json!({});
     config.add_sources(&mut upload_request, "paths")?;
     // transfer_type=connect: transfer spec for a web client, also usable by the Transfer Daemon

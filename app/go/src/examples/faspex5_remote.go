@@ -140,8 +140,10 @@ func run() error {
 		"client_id":     faspex["client_id"],
 		"client_secret": faspex["client_secret"],
 		"iss":           faspex["client_id"],
-		"aud":           faspex["client_id"],
-		"sub":           "user:" + faspex["username"],
+		// for Faspex, the audience is also the client ID
+		"aud": faspex["client_id"],
+		// `user:` asks for a token of this user
+		"sub": "user:" + faspex["username"],
 	}); err != nil {
 		return err
 	}

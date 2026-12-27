@@ -37,7 +37,8 @@ public final class Aoc {
     private static JSONObject lookupByName(Rest aocApi, String endpoint, String name, Map<String, String> query)
             throws IOException, InterruptedException {
         Map<String, String> lookupQuery = new HashMap<>(query);
-        lookupQuery.put("q", name);
+        // `name` is the exact name: `q` would also find the names that contain this text
+        lookupQuery.put("name", name);
         JSONArray resources = (JSONArray) aocApi.read(endpoint, lookupQuery);
         if (resources.length() != 1) {
             throw new IOException("Found " + resources.length() + " " + endpoint + " for " + name);
@@ -47,6 +48,9 @@ public final class Aoc {
 
     /**
      * Generate the transfer cookie of AoC, that identifies the application and the user.
+     *
+     * <p>It is not an HTTP cookie, but a text attached to the transfer, for monitoring. Base64 does not hide its
+     * content.
      *
      * @param app AoC application, e.g. {@code packages}
      * @param userName name of the user
@@ -124,19 +128,24 @@ public final class Aoc {
             // tags of the transfer spec:
             // - `node`: mandatory, HSTS authorizes the bearer token for this access key and folder
             // - `app`, `files`: mandatory, AoC links the transfer to the package
-            // - `usage_id`, `xfer_retry`: optional
+            // - `usage_id`: optional, the node counts the transferred bytes per usage ID
+            // - `xfer_retry`: optional, time in seconds during which the client may retry a failed transfer
             // for a download: `receive`, and tags `package_operation`: `download`, `files_transfer_action`: `download_package`
             LOGGER.info("Getting transfer spec");
             String accessKey = nodeInfo.getString("access_key");
             JSONObject tSpec = new JSONObject()
                     .put("direction", "send")
                     .put("remote_host", nodeInfo.getString("host"))
+                    // always `xfer` for AoC: the token gives the rights
                     .put("remote_user", "xfer")
+                    // default ports of HSTS: the AoC API does not give the ports of the node
                     .put("ssh_port", 33001)
                     .put("fasp_port", 33001)
                     .put("token", aocApi.bearerAuthorization("node." + accessKey + ":user:all"))
                     .put("cookie", generateCookie("packages", userInfo.getString("name"), userInfo.getString("email")))
+                    // the destination is a folder: create it if it does not exist
                     .put("create_dir", true)
+                    // 100 Mbps: adapt it to your network
                     .put("target_rate_kbps", 100000)
                     .put("tags", new JSONObject()
                             .put("aspera", new JSONObject()

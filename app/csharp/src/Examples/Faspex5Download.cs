@@ -72,7 +72,9 @@ internal static class Faspex5Download
                 ["client_id"] = config.Param("faspex5", "client_id"),
                 ["client_secret"] = config.Param("faspex5", "client_secret"),
                 ["iss"] = config.Param("faspex5", "client_id"),
+                // for Faspex, the audience is also the client ID
                 ["aud"] = config.Param("faspex5", "client_id"),
+                // `user:` asks for a token of this user
                 ["sub"] = $"user:{config.Param("faspex5", "username")}",
             });
             await faspexApi.SetDefaultScopeAsync();

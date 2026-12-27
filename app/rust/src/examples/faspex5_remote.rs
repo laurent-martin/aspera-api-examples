@@ -110,7 +110,9 @@ async fn main() -> Result<()> {
         client_id: config.param("faspex5", "client_id", None)?,
         client_secret: config.param("faspex5", "client_secret", None)?,
         iss: config.param("faspex5", "client_id", None)?,
+        // for Faspex, the audience is also the client ID
         aud: config.param("faspex5", "client_id", None)?,
+        // `user:` asks for a token of this user
         sub: format!("user:{}", config.param("faspex5", "username", None)?),
         org: None,
     })?;

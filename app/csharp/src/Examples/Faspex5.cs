@@ -38,7 +38,9 @@ internal static class Faspex5
                 ["client_id"] = config.Param("faspex5", "client_id"),
                 ["client_secret"] = config.Param("faspex5", "client_secret"),
                 ["iss"] = config.Param("faspex5", "client_id"),
+                // for Faspex, the audience is also the client ID
                 ["aud"] = config.Param("faspex5", "client_id"),
+                // `user:` asks for a token of this user
                 ["sub"] = $"user:{config.Param("faspex5", "username")}",
             });
             // the scope `user:all`, and the read of the user preferences, are specific to the C# sample
@@ -57,6 +59,8 @@ internal static class Faspex5
             }))!;
 
             Log.Info("Getting transfer spec");
+            // the list of files is needed twice:
+            // here by Faspex, and below, in the transfer spec, by the Transfer Daemon
             var uploadRequest = new JsonObject();
             config.AddSources(uploadRequest, "paths");
             // transfer_type=connect: transfer spec for a web client, also usable by the Transfer Daemon

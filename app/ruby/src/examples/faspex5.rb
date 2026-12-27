@@ -29,7 +29,9 @@ begin
     client_id: config.param('faspex5', 'client_id'),
     client_secret: config.param('faspex5', 'client_secret'),
     iss: config.param('faspex5', 'client_id'),
+    # for Faspex, the audience is also the client ID
     aud: config.param('faspex5', 'client_id'),
+    # `user:` asks for a token of this user
     sub: "user:#{config.param('faspex5', 'username')}"
   )
   faspex_api.set_default_scope
@@ -46,6 +48,7 @@ begin
   )
 
   Utils.log.info('Getting transfer spec')
+  # the list of files is needed twice: here by Faspex, and below, in the transfer spec, by the Transfer Daemon
   upload_request = {}
   config.add_sources(upload_request, 'paths')
   # transfer_type=connect: transfer spec for a web client, also usable by the Transfer Daemon

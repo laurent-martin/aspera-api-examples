@@ -31,7 +31,8 @@ def lookup_by_name(aoc_api, endpoint, name, query=None):
     :param query: additional query parameters, or none
     :return: information about the resource
     """
-    resources = aoc_api.read(endpoint, {**(query or {}), 'q': name})
+    # `name` is the exact name: `q` would also find the names that contain this text
+    resources = aoc_api.read(endpoint, {**(query or {}), 'name': name})
     if len(resources) != 1:
         raise RuntimeError(f'Found {len(resources)} {endpoint} for {name}')
     return resources[0]
@@ -40,6 +41,8 @@ def lookup_by_name(aoc_api, endpoint, name, query=None):
 def generate_cookie(app, user_name, user_id):
     """
     Generate the transfer cookie of AoC, that identifies the application and the user.
+
+    It is not an HTTP cookie, but a text attached to the transfer, for monitoring. Base64 does not hide its content.
 
     :param app: AoC application, e.g. `packages`
     :param user_name: name of the user
@@ -106,18 +109,23 @@ try:
     # tags of the transfer spec:
     # - `node`: mandatory, HSTS authorizes the bearer token for this access key and folder
     # - `app`, `files`: mandatory, AoC links the transfer to the package
-    # - `usage_id`, `xfer_retry`: optional
+    # - `usage_id`: optional, the node counts the transferred bytes per usage ID
+    # - `xfer_retry`: optional, time in seconds during which the client may retry a failed transfer
     # for a download: `receive`, and tags `package_operation`: `download`, `files_transfer_action`: `download_package`
     log.info('Getting transfer spec')
     t_spec = {
         'direction': 'send',
         'remote_host': node_info['host'],
+        # always `xfer` for AoC: the token gives the rights
         'remote_user': 'xfer',
+        # default ports of HSTS: the AoC API does not give the ports of the node
         'ssh_port': 33001,
         'fasp_port': 33001,
         'token': aoc_api.bearer_authorization(f'node.{node_info["access_key"]}:user:all'),
         'cookie': generate_cookie('packages', user_info['name'], user_info['email']),
+        # the destination is a folder: create it if it does not exist
         'create_dir': True,
+        # 100 Mbps: adapt it to your network
         'target_rate_kbps': 100000,
         'tags': {
             'aspera': {

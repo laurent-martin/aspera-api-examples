@@ -28,7 +28,9 @@ try {
         client_id: config.param('faspex5', 'client_id'),
         client_secret: config.param('faspex5', 'client_secret'),
         iss: config.param('faspex5', 'client_id'),
+        // for Faspex, the audience is also the client ID
         aud: config.param('faspex5', 'client_id'),
+        // `user:` asks for a token of this user
         sub: `user:${config.param('faspex5', 'username')}`,
     });
     await faspexApi.setDefaultScope();
@@ -42,6 +44,7 @@ try {
     });
 
     logger.info('Getting transfer spec');
+    // the list of files is needed twice: here by Faspex, and below, in the transfer spec, by the Transfer Daemon
     const uploadRequest = {};
     config.addSources(uploadRequest, 'paths');
     // transfer_type=connect: transfer spec for a web client, also usable by the Transfer Daemon

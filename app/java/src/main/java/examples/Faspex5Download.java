@@ -81,7 +81,9 @@ public final class Faspex5Download {
                     Map.entry("client_id", config.param("faspex5", "client_id")),
                     Map.entry("client_secret", config.param("faspex5", "client_secret")),
                     Map.entry("iss", config.param("faspex5", "client_id")),
+                    // for Faspex, the audience is also the client ID
                     Map.entry("aud", config.param("faspex5", "client_id")),
+                    // `user:` asks for a token of this user
                     Map.entry("sub", "user:" + config.param("faspex5", "username"))));
             faspexApi.setDefaultScope();
 

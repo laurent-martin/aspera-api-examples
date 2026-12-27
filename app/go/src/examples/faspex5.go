@@ -50,8 +50,10 @@ func run() error {
 		"client_id":     faspex["client_id"],
 		"client_secret": faspex["client_secret"],
 		"iss":           faspex["client_id"],
-		"aud":           faspex["client_id"],
-		"sub":           "user:" + faspex["username"],
+		// for Faspex, the audience is also the client ID
+		"aud": faspex["client_id"],
+		// `user:` asks for a token of this user
+		"sub": "user:" + faspex["username"],
 	}); err != nil {
 		return err
 	}
@@ -73,6 +75,7 @@ func run() error {
 	}
 
 	slog.Info("Getting transfer spec")
+	// the list of files is needed twice: here by Faspex, and below, in the transfer spec, by the Transfer Daemon
 	uploadRequest := map[string]any{}
 	if err := config.AddSources(uploadRequest, "paths"); err != nil {
 		return err

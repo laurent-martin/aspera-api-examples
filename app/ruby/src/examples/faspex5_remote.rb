@@ -82,7 +82,9 @@ faspex_api.set_auth_bearer(
   client_id: config.param('faspex5', 'client_id'),
   client_secret: config.param('faspex5', 'client_secret'),
   iss: config.param('faspex5', 'client_id'),
+  # for Faspex, the audience is also the client ID
   aud: config.param('faspex5', 'client_id'),
+  # `user:` asks for a token of this user
   sub: "user:#{config.param('faspex5', 'username')}"
 )
 faspex_api.set_default_scope

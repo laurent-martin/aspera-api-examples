@@ -22,13 +22,16 @@ AOC_TOKEN_AUDIENCE = 'https://api.asperafiles.com/api/v1/oauth2/token'
 # @param query [Hash] additional query parameters, or none
 # @return [Hash] information about the resource
 def lookup_by_name(aoc_api, endpoint, name, query = {})
-  resources = aoc_api.read(endpoint, query.merge('q' => name))
+  # `name` is the exact name: `q` would also find the names that contain this text
+  resources = aoc_api.read(endpoint, query.merge('name' => name))
   raise "Found #{resources.length} #{endpoint} for #{name}" if resources.length != 1
 
   resources.first
 end
 
 # Generate the transfer cookie of AoC, that identifies the application and the user.
+#
+# It is not an HTTP cookie, but a text attached to the transfer, for monitoring. Base64 does not hide its content.
 #
 # @param app [String] AoC application, e.g. `files`
 # @param user_name [String] name of the user
@@ -73,18 +76,23 @@ begin
   # tags of the transfer spec:
   # - `node`: mandatory, HSTS authorizes the bearer token for this access key and folder
   # - `app`, `files`: mandatory, AoC links the transfer to the folder
-  # - `usage_id`, `xfer_retry`: optional
+  # - `usage_id`: optional, the node counts the transferred bytes per usage ID
+  # - `xfer_retry`: optional, time in seconds during which the client may retry a failed transfer
   # for a download: `receive`, and tag `files_transfer_action`: `download_file`
   Utils.log.info('Getting transfer spec')
   t_spec = {
     'direction' => 'send',
     'remote_host' => node_info['host'],
+    # always `xfer` for AoC: the token gives the rights
     'remote_user' => 'xfer',
+    # default ports of HSTS: the AoC API does not give the ports of the node
     'ssh_port' => 33_001,
     'fasp_port' => 33_001,
     'token' => aoc_api.bearer_authorization("node.#{node_info['access_key']}:user:all"),
     'cookie' => generate_cookie('files', user_info['name'], user_info['email']),
+    # the destination is a folder: create it if it does not exist
     'create_dir' => true,
+    # 100 Mbps: adapt it to your network
     'target_rate_kbps' => 100_000,
     'tags' => {
       'aspera' => {
