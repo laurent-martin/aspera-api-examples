@@ -30,6 +30,8 @@ async fn run(config: &Configuration, transfer_client: &mut TransferClient<'_>) -
         &config.param("shares", "password", None)?,
     );
 
+    // API reference:
+    // https://developer.ibm.com/apis/catalog/aspera--aspera-node-api/api/API--aspera--ibm-aspera-node-api#post1924996167
     // one transfer request: the response has one transfer spec, with an Aspera token
     log::info!("Getting transfer spec");
     let response_data = shares_api

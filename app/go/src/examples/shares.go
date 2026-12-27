@@ -34,6 +34,8 @@ func run() error {
 	sharesAPI.SetVerify(verify)
 	sharesAPI.SetAuthBasic(shares["username"], shares["password"])
 
+	// API reference:
+	// https://developer.ibm.com/apis/catalog/aspera--aspera-node-api/api/API--aspera--ibm-aspera-node-api#post1924996167
 	// one transfer request: the response has one transfer spec, with an Aspera token
 	slog.Info("Getting transfer spec")
 	var setup utils.SetupResponse

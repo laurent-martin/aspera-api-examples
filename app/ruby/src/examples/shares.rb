@@ -16,6 +16,8 @@ begin
   shares_api.set_verify(config.param('shares', 'verify', true))
   shares_api.set_auth_basic(config.param('shares', 'username'), config.param('shares', 'password'))
 
+  # API reference:
+  # https://developer.ibm.com/apis/catalog/aspera--aspera-node-api/api/API--aspera--ibm-aspera-node-api#post1924996167
   # one transfer request: the response has one transfer spec, with an Aspera token
   Utils.log.info('Getting transfer spec')
   t_spec = Utils.transfer_spec_from_setup(

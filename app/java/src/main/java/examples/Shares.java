@@ -33,6 +33,8 @@ public final class Shares {
             sharesApi.setVerify(config.paramBool("shares", "verify", true));
             sharesApi.setAuthBasic(config.param("shares", "username"), config.param("shares", "password"));
 
+            // API reference:
+            // https://developer.ibm.com/apis/catalog/aspera--aspera-node-api/api/API--aspera--ibm-aspera-node-api#post1924996167
             // one transfer request: the response has one transfer spec, with an Aspera token
             LOGGER.info("Getting transfer spec");
             JSONObject setupRequest = new JSONObject()

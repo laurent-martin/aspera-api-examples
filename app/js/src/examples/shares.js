@@ -15,6 +15,8 @@ try {
     sharesApi.setVerify(config.param('shares', 'verify', true));
     sharesApi.setAuthBasic(config.param('shares', 'username'), config.param('shares', 'password'));
 
+    // API reference:
+    // https://developer.ibm.com/apis/catalog/aspera--aspera-node-api/api/API--aspera--ibm-aspera-node-api#post1924996167
     // one transfer request: the response has one transfer spec, with an Aspera token
     logger.info('Getting transfer spec');
     const tSpec = transferSpecFromSetup(

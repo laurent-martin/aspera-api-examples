@@ -24,6 +24,8 @@ internal static class Shares
             sharesApi.SetVerify(config.ParamBool("shares", "verify", true));
             sharesApi.SetAuthBasic(config.Param("shares", "username"), config.Param("shares", "password"));
 
+            // API reference:
+            // https://developer.ibm.com/apis/catalog/aspera--aspera-node-api/api/API--aspera--ibm-aspera-node-api#post1924996167
             // one transfer request: the response has one transfer spec, with an Aspera token
             Log.Info("Getting transfer spec");
             var tSpec = TransferClient.TransferSpecFromSetup(
