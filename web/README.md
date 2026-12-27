@@ -154,6 +154,9 @@ The server reads the configuration file, and the browser gets only the values it
 > Do not use them in a real app.
 > The API of this demo has no user authentication, and `POST /api/shutdown` stops the server:
 > the server and `vite` listen on `127.0.0.1` only, so they are not reachable from the network.
+> A page of another site, open in your browser, could still send requests to this address:
+> therefore, the server refuses a `POST` request that is not JSON (HTTP 415).
+> This does not replace the authentication of the users in a real app.
 
 ## Environment Setup
 
@@ -202,6 +205,12 @@ This is useful to test the broker API alone, for example:
 ```bash
 curl -X POST http://127.0.0.1:9080/api/tspec -H 'Content-Type: application/json' \
   -d '{"operation":"download","sources":["<FILE_PATH>"]}'
+```
+
+To stop the server:
+
+```bash
+curl -X POST http://127.0.0.1:9080/api/shutdown -H 'Content-Type: application/json' -d '{}'
 ```
 
 ## Using the application

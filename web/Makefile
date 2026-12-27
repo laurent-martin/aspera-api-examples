@@ -20,7 +20,7 @@ $(DIR_TESTED_FLAG)%: $(INSTALL_FLAG)
 	make run&
 	sleep 5
 	@echo "Shutting down server for test."
-	curl -X POST http://127.0.0.1:9080/api/shutdown
+	curl --fail -X POST http://127.0.0.1:9080/api/shutdown -H 'Content-Type: application/json' -d '{}'
 	@mkdir -p $(DIR_TESTED_FLAG)
 	@touch $@
 # install dependencies

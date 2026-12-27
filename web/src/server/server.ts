@@ -224,7 +224,17 @@ if (nodeInsecure) {
 
 const app = express();
 
-app.use(express.urlencoded({ extended: false }));
+// This API has no user authentication, and a page of another site, open in the browser of this computer,
+// can send a `POST` to the local address: accept only JSON.
+// A browser sends a form or plain text to another site without asking,
+// but for JSON it first asks the server (CORS preflight), and this server does not allow it.
+app.use("/api", (req, res, next) => {
+  if (req.method === "POST" && !req.is("application/json")) {
+    return res.status(415).json({ error: "Content type must be application/json" });
+  }
+  next();
+});
+
 app.use(express.json());
 
 app.get(
@@ -357,7 +367,7 @@ app.get("/", (req, res) => {
 });
 
 // Stop the server (used by the test in the Makefile).
-// No authentication: the server listens on the local address only.
+// No authentication: the server listens on the local address only, and refuses a `POST` of another site (see above).
 app.post("/api/shutdown", (req, res) => {
   res.json({ message: "Server shutting down" });
   setTimeout(() => {
