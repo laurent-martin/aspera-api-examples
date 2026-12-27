@@ -1,60 +1,195 @@
 package utils;
 
-import java.util.Map;
-import java.util.logging.Handler;
-import java.util.logging.Level;
-import java.util.logging.Logger;
-import java.util.Locale;
-import java.util.regex.Pattern;
-import java.nio.file.FileSystems;
+import java.io.FileNotFoundException;
+import java.io.IOException;
+import java.io.Reader;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Base64;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.NoSuchElementException;
+import java.util.logging.ConsoleHandler;
+import java.util.logging.Formatter;
+import java.util.logging.Handler;
+import java.util.logging.Level;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
+import java.util.regex.Pattern;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import org.yaml.snakeyaml.Yaml;
 
 /**
- * Configuration of the samples: parameters from the configuration file, files to transfer from the command line, and logging.
+ * Configuration of the samples.
+ *
+ * <p>It has the parameters of the configuration file, the files to transfer from the command line, and sets up logs.
  */
-public class Configuration {
+public final class Configuration {
     private static final Logger LOGGER = Logger.getLogger(Configuration.class.getName());
-    private static final String PATHS_FILES = "config/paths.yaml";
-    private static final String DIR_TOP_PROPERTY = "dir_top";
-    // secrets in logs, case-insensitive: value of JSON keys ending with one of those words, value of "key"/"value" pairs (headers in transfer spec v2) with a key containing one of those words, and JWT assertion in form parameters
+    // loggers of the samples: the level is not set for the libraries, their debug logs may have secrets
+    private static final List<Logger> SAMPLE_LOGGERS = List.of(Logger.getLogger("examples"), Logger.getLogger("utils"));
+    // file with the paths of the project, relative to the main folder
+    private static final String PATHS_FILE_REL = "config/paths.yaml";
+    // environment variable with the main folder of the repository, optional
+    private static final String DIR_TOP_VAR = "DIR_TOP";
+    // values of `misc.level` in the configuration file
+    private static final Map<String, Level> LOG_LEVELS = Map.of(
+            "debug", Level.FINE,
+            "info", Level.INFO,
+            "warning", Level.WARNING,
+            "error", Level.SEVERE);
+    // end of the names of secrets, case-insensitive
+    private static final String SECRET_NAMES =
+            "(?:assertion|authorization|api_?key|passphrase|password|private_key|secret|token)";
+    // content of a JSON string, not empty, with escaped characters
+    // possessive quantifiers (`*+`): no recursion, else a long string overflows the stack
+    private static final String JSON_STRING = "(?:[^\"\\\\]|\\\\.)[^\"\\\\]*+(?:\\\\.[^\"\\\\]*+)*+";
+    // secrets in logs: each alternative keeps the text around the secret
     private static final Pattern SECRETS_REGEX = Pattern.compile(
-            "(\"[^\"]*(?:assertion|authorization|password|private_key|secret|token)\"\\s*:\\s*\")[^\"]+|(\"key\"\\s*:\\s*\"[^\"]*(?:assertion|authorization|password|private_key|secret|token)[^\"]*\"\\s*,\\s*\"value\"\\s*:\\s*\")[^\"]+|(assertion=)[^&]+|(\"value\"\\s*:\\s*\")[^\"]+(\"\\s*,\\s*\"key\"\\s*:\\s*\"[^\"]*(?:assertion|authorization|password|private_key|secret|token)[^\"]*\")",
+            String.join("|",
+                    // JSON: "password": "<secret>"
+                    "(\"[^\"]*NAMES\"\\s*:\\s*\")STRING",
+                    // JSON, header in transfer spec V2: "key": "Authorization", "value": "<secret>"
+                    "(\"key\"\\s*:\\s*\"[^\"]*NAMES[^\"]*\"\\s*,\\s*\"value\"\\s*:\\s*\")STRING",
+                    // same, in the other order
+                    "(\"value\"\\s*:\\s*\")STRING(\"\\s*,\\s*\"key\"\\s*:\\s*\"[^\"]*NAMES[^\"]*\")",
+                    // form parameters: client_secret=<secret>&
+                    "(NAMES=)[^&\\s\"]+",
+                    // XML: <Secret><secret></Secret>
+                    "(<\\w*NAMES>)[^<]+")
+                    .replace("NAMES", SECRET_NAMES)
+                    .replace("STRING", JSON_STRING),
             Pattern.CASE_INSENSITIVE);
-    // set from configuration file (misc.show_secrets)
+    // set from the configuration file (misc.show_secrets)
     private static boolean showSecrets = false;
 
-    // config filer loaded from yaml
-    private final String[] fileList;
-    private final String topFolder;
-    private final String logFolder;
+    private final List<String> fileList;
+    private final Path topFolder;
     private final Map<String, String> paths;
-    private Map<String, Map<String, Object>> config;
+    private final Map<String, Map<String, Object>> config;
+    private final Path logFolder;
 
     /**
-     * Read the configuration file, and set up logging.
+     * Read the configuration file, and set up logs.
      *
      * @param args command line arguments: files to transfer
+     * @throws IOException if a file cannot be read
      */
-    public Configuration(String[] args) {
-        fileList = args;
-        Locale.setDefault(Locale.ENGLISH);
-        try {
-            topFolder = findTopFolder();
-            logFolder = System.getProperty("java.io.tmpdir");
-            final String paths_config_file = getPath(null);
-            paths = new Yaml().load(new java.io.FileReader(paths_config_file));
-            final String config_filepath = getPath("main_config");
-            config = new Yaml().load(new java.io.FileReader(config_filepath));
-        } catch (final java.io.FileNotFoundException e) {
-            throw new Error(e.getMessage());
+    public Configuration(String... args) throws IOException {
+        fileList = List.of(args);
+        if (fileList.isEmpty()) {
+            throw new IllegalArgumentException("Missing arguments: files to transfer");
         }
-        setLogLevel(getParamStr("misc", "level"));
-        final var misc = config.get("misc");
-        showSecrets = misc != null && Boolean.TRUE.equals(misc.get("show_secrets"));
+        topFolder = findTopFolder();
+        paths = readYaml(topFolder.resolve(PATHS_FILE_REL));
+        config = readYaml(getPath("main_config"));
+        logFolder = Path.of(System.getProperty("java.io.tmpdir"));
+        String levelName = param("misc", "level", "info");
+        if (!LOG_LEVELS.containsKey(levelName)) {
+            throw new IllegalArgumentException("Invalid log level: " + levelName);
+        }
+        showSecrets = paramBool("misc", "show_secrets", false);
+        setupLogs(LOG_LEVELS.get(levelName));
+    }
+
+    /**
+     * Get the folder where the transfer daemon writes its files.
+     *
+     * @return folder for log files
+     */
+    public Path getLogFolder() {
+        return logFolder;
+    }
+
+    /**
+     * Get a parameter from the configuration file.
+     *
+     * @param section section in the configuration file
+     * @param name name of the parameter in the section, that is mandatory
+     * @return value of the parameter
+     */
+    public String param(String section, String name) {
+        return param(section, name, null);
+    }
+
+    /**
+     * Get a parameter from the configuration file.
+     *
+     * @param section section in the configuration file
+     * @param name name of the parameter in the section
+     * @param defaultValue value if the parameter is not set, else the parameter is mandatory
+     * @return value of the parameter
+     */
+    public String param(String section, String name, String defaultValue) {
+        return value(section, name, defaultValue).toString();
+    }
+
+    /**
+     * Get a boolean parameter from the configuration file.
+     *
+     * @param section section in the configuration file
+     * @param name name of the parameter in the section
+     * @param defaultValue value if the parameter is not set, else the parameter is mandatory
+     * @return value of the parameter
+     */
+    public boolean paramBool(String section, String name, Boolean defaultValue) {
+        return (Boolean) value(section, name, defaultValue);
+    }
+
+    /**
+     * Get an integer parameter from the configuration file.
+     *
+     * @param section section in the configuration file
+     * @param name name of the parameter in the section
+     * @param defaultValue value if the parameter is not set, else the parameter is mandatory
+     * @return value of the parameter
+     */
+    public int paramInt(String section, String name, Integer defaultValue) {
+        return (Integer) value(section, name, defaultValue);
+    }
+
+    /**
+     * Get the path of an item of the project, from the paths file.
+     *
+     * @param name name of the item in the paths file
+     * @return absolute path of the item, that must exist
+     * @throws FileNotFoundException if the item does not exist
+     */
+    public Path getPath(String name) throws FileNotFoundException {
+        if (!paths.containsKey(name)) {
+            throw new NoSuchElementException("Path not found in " + PATHS_FILE_REL + ": " + name);
+        }
+        Path itemPath = topFolder.resolve(paths.get(name));
+        if (!Files.exists(itemPath)) {
+            throw new FileNotFoundException("File not found: " + itemPath);
+        }
+        return itemPath;
+    }
+
+    /**
+     * Add the files to transfer, from the command line arguments, to the transfer spec.
+     *
+     * @param tSpec transfer spec to modify
+     * @param path path of the file list in the transfer spec: {@code paths} (V1) or {@code assets.paths} (V2)
+     */
+    public void addSources(JSONObject tSpec, String path) {
+        String[] keys = path.split("\\.");
+        int last = keys.length - 1;
+        JSONObject node = tSpec;
+        for (int i = 0; i < last; i++) {
+            node = node.optJSONObject(keys[i]);
+            if (node == null) {
+                throw new IllegalArgumentException("Invalid path in transfer spec: " + path);
+            }
+        }
+        JSONArray sources = new JSONArray();
+        for (String file : fileList) {
+            sources.put(new JSONObject().put("source", file));
+        }
+        node.put(keys[last], sources);
     }
 
     /**
@@ -63,20 +198,20 @@ public class Configuration {
      * @param text text that may contain secrets
      * @return text with hidden secrets
      */
-    public static String maskSecrets(final String text) {
+    public static String maskSecrets(String text) {
         if (showSecrets) {
             return text;
         }
-        return SECRETS_REGEX.matcher(text).replaceAll("$1$2$3$4***$5");
+        return SECRETS_REGEX.matcher(text).replaceAll("$1$2$3$5$6***$4");
     }
 
     /**
-     * Log a named value at debug level: objects are displayed in JSON, and secrets are hidden.
+     * Log a named value, at debug level: objects are displayed in JSON, and secrets are hidden.
      *
      * @param name name of the value
      * @param value value to log: a string, or an object displayed in JSON
      */
-    public static void logDump(final String name, final Object value) {
+    public static void logDump(String name, Object value) {
         logDump(name, value, Level.FINE);
     }
 
@@ -85,164 +220,129 @@ public class Configuration {
      *
      * @param name name of the value
      * @param value value to log: a string, or an object displayed in JSON
-     * @param level log level
+     * @param level log level, debug by default
      */
-    public static void logDump(final String name, final Object value, final Level level) {
+    public static void logDump(String name, Object value, Level level) {
         if (!LOGGER.isLoggable(level)) {
             return;
         }
-        final String text = value instanceof String ? (String) value : String.valueOf(JSONObject.wrap(value));
-        LOGGER.log(level, "{0}: {1}", new Object[] {name, maskSecrets(text)});
+        String text = value instanceof String string ? string : String.valueOf(JSONObject.wrap(value));
+        LOGGER.log(level, name + ": " + maskSecrets(text));
     }
 
     /**
-     * Set the log level of the root logger and its handlers.
+     * Create the value of an HTTP Basic Authorization header.
      *
-     * @param levelName {@code debug}, {@code info}, {@code warning} or {@code error}
+     * @param username user name
+     * @param password password
+     * @return header value: {@code Basic <base64>}
      */
-    private static void setLogLevel(final String levelName) {
-        final Level level = switch (levelName) {
-            case "debug" -> Level.FINE;
-            case "info" -> Level.INFO;
-            case "warning" -> Level.WARNING;
-            case "error" -> Level.SEVERE;
-            default -> throw new Error("Invalid log level: " + levelName);
-        };
-        final Logger rootLogger = Logger.getLogger("");
-        rootLogger.setLevel(level);
-        for (final Handler handler : rootLogger.getHandlers()) {
-            handler.setLevel(level);
+    public static String basicAuthorization(String username, String password) {
+        return "Basic " + base64Encode(username + ":" + password);
+    }
+
+    /**
+     * Encode text in base64.
+     *
+     * @param text text to encode
+     * @return encoded text
+     */
+    public static String base64Encode(String text) {
+        return Base64.getEncoder().encodeToString(text.getBytes(StandardCharsets.UTF_8));
+    }
+
+    /**
+     * Get the value of a parameter from the configuration file.
+     *
+     * @param section section in the configuration file
+     * @param name name of the parameter in the section
+     * @param defaultValue value if the parameter is not set, else the parameter is mandatory
+     * @return value of the parameter
+     */
+    private Object value(String section, String name, Object defaultValue) {
+        Map<String, Object> parameters = config.get(section);
+        Object value = parameters == null ? null : parameters.get(name);
+        if (value == null) {
+            value = defaultValue;
         }
-    }
-
-    /**
-     * Get the folder for log files.
-     *
-     * @return folder for log files
-     */
-    public String getLogFolder() {
-        return logFolder;
-    }
-
-    /**
-     * Get the files to transfer, from the command line arguments.
-     *
-     * @return list of files
-     */
-    public String[] getFileList() {
-        return fileList;
-    }
-
-    /**
-     * Get a parameter from the configuration file.
-     *
-     * @param name section in the configuration file, and name of the parameter in the section
-     * @return value of the parameter, that is mandatory
-     */
-    public Object getParam(String... name) {
-        if (name.length != 2)
-            throw new Error("Invalid configuration parameter name: " + String.join(".", name));
-        final var section = config.get(name[0]);
-        final var value = section == null ? null : section.get(name[1]);
-        if (value == null)
-            throw new Error("Configuration parameter not found: " + name[0] + "." + name[1]);
+        if (value == null) {
+            throw new NoSuchElementException("Configuration parameter not found: " + section + "." + name);
+        }
         return value;
     }
 
     /**
-     * Get a string parameter from the configuration file.
+     * Find the main folder of the repository.
      *
-     * @param name section in the configuration file, and name of the parameter in the section
-     * @return value of the parameter, that is mandatory
-     */
-    public String getParamStr(String... name) {
-        return getParam(name).toString();
-    }
-
-    /**
-     * Get an integer parameter from the configuration file.
-     *
-     * @param name section in the configuration file, and name of the parameter in the section
-     * @return value of the parameter, that is mandatory
-     */
-    public int getParamInt(String... name) {
-        return (Integer) getParam(name);
-    }
-
-    /**
-     * Get a boolean parameter from the configuration file.
-     *
-     * @param name section in the configuration file, and name of the parameter in the section
-     * @return value of the parameter, that is mandatory
-     */
-    public Boolean getParamBool(String... name) {
-        final Object value = getParam(name);
-        return !(value != null && (Boolean) value == false);
-    }
-
-    /**
-     * Get the path of an item of the project, from the paths file.
-     *
-     * @param name name of the item in the paths file, or null for the paths file
-     * @return absolute path of the item
-     */
-    public String getPath(final String name) {
-        final String subPath = name == null ? PATHS_FILES : paths.get(name);
-        return FileSystems.getDefault().getPath(topFolder, subPath).toString();
-    }
-
-    /**
-     * Add the files to transfer, from the command line arguments, to the transfer spec.
-     *
-     * @param tSpec transfer spec to modify
-     * @param path path of the file list in the transfer spec: {@code paths} (V1) or {@code assets.paths} (V2)
-     * @param destination if not null, add the file name as destination
-     */
-    public void addSources(JSONObject tSpec, String path, String destination) {
-        final String[] keys = path.split("\\.");
-        JSONObject currentNode = tSpec;
-        for (int i = 0; i < keys.length - 1; i++) {
-            if (currentNode.has(keys[i])) {
-                Object nextNode = currentNode.get(keys[i]);
-                if (nextNode instanceof JSONObject) {
-                    currentNode = (JSONObject) nextNode;
-                } else {
-                    throw new IllegalArgumentException("Invalid path in transfer spec: " + path);
-                }
-            } else {
-                throw new IllegalArgumentException("Invalid path in transfer spec: " + path);
-            }
-        }
-        final JSONArray paths = new JSONArray();
-        currentNode.put(keys[keys.length - 1], paths);
-        for (String file : fileList) {
-            JSONObject source = new JSONObject();
-            source.put("source", file);
-            if (destination != null) {
-                source.put("destination", file.substring(file.lastIndexOf('/') + 1));
-            }
-            paths.put(source);
-        }
-    }
-
-    /**
-     * Find the main folder of the repository: from system property {@code dir_top} if set,
-     * else the first folder containing {@code config/paths.yaml}, from the current folder up.
+     * <p>It is the environment variable {@code DIR_TOP} if set, else the first folder containing
+     * {@code config/paths.yaml}, from the current folder up.
      *
      * @return absolute path of the main folder
+     * @throws FileNotFoundException if the folder is not found
      */
-    private static String findTopFolder() {
-        final String dirTop = System.getProperty(DIR_TOP_PROPERTY);
+    private static Path findTopFolder() throws FileNotFoundException {
+        String dirTop = System.getenv(DIR_TOP_VAR);
         if (dirTop != null && !dirTop.isEmpty()) {
-            final Path topFolder = Path.of(dirTop).toAbsolutePath();
-            if (!Files.isDirectory(topFolder))
-                throw new Error("Folder not found: " + topFolder);
-            return topFolder.toString();
+            Path folder = Path.of(dirTop).toAbsolutePath().normalize();
+            if (!Files.isDirectory(folder)) {
+                throw new FileNotFoundException("Folder not found: " + folder);
+            }
+            return folder;
         }
-        for (Path folder = Path.of("").toAbsolutePath(); folder != null; folder = folder.getParent()) {
-            if (Files.isRegularFile(folder.resolve(PATHS_FILES)))
-                return folder.toString();
+        Path folder = Path.of("").toAbsolutePath();
+        while (!Files.isRegularFile(folder.resolve(PATHS_FILE_REL))) {
+            folder = folder.getParent();
+            if (folder == null) {
+                throw new FileNotFoundException(
+                        "Main folder not found: run from inside the repository, or set " + DIR_TOP_VAR);
+            }
         }
-        throw new Error("Main folder not found: run from inside the repository, or set " + DIR_TOP_PROPERTY);
+        return folder;
+    }
+
+    /**
+     * Read a YAML file.
+     *
+     * @param <T> type of the content
+     * @param file path of the file
+     * @return content of the file
+     * @throws IOException if the file cannot be read
+     */
+    private static <T> T readYaml(Path file) throws IOException {
+        try (Reader reader = Files.newBufferedReader(file)) {
+            return new Yaml().load(reader);
+        }
+    }
+
+    /**
+     * Log to the error output, one line per message: level and message.
+     *
+     * @param level log level
+     */
+    private static void setupLogs(Level level) {
+        Logger rootLogger = Logger.getLogger("");
+        for (Handler handler : rootLogger.getHandlers()) {
+            rootLogger.removeHandler(handler);
+        }
+        Handler handler = new ConsoleHandler();
+        handler.setLevel(level);
+        handler.setFormatter(new LogFormatter());
+        rootLogger.addHandler(handler);
+        SAMPLE_LOGGERS.forEach(logger -> logger.setLevel(level));
+    }
+
+    /** Format of the logs: {@code INFO message}. */
+    private static final class LogFormatter extends Formatter {
+        @Override
+        public String format(LogRecord logRecord) {
+            Level level = logRecord.getLevel();
+            // names of the configuration file: DEBUG and ERROR instead of FINE and SEVERE
+            String levelName = LOG_LEVELS.entrySet().stream()
+                    .filter(entry -> entry.getValue().equals(level))
+                    .map(Map.Entry::getKey)
+                    .findFirst()
+                    .orElse(level.getName());
+            return String.format("%-8s %s%n", levelName.toUpperCase(Locale.ROOT), formatMessage(logRecord));
+        }
     }
 }

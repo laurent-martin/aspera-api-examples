@@ -1,55 +1,18 @@
-# Examples using Java
+# Java examples
 
-The `TransferClient` class starts the Transfer Daemon, if not already started, before the transfer.
+Samples use the HTTP client of the JDK for REST calls, and `grpc-java` for the Transfer Daemon:
+refer to [`build.gradle`](build.gradle).
 
-Requirements: Gradle 9 and a JDK 25 or newer.
+## Requirements
 
-Samples log to the terminal.
+- GNU make
+- JDK 25 or newer
+- Gradle 9
 
-## Run a sample manually
+`make` downloads the libraries, generates the gRPC stub code from `transferd.proto`,
+and creates a jar with all samples and their dependencies.
 
-To run a sample without `make`, for example in a debugger,
-first run it once with `make` (for example `make .tested/Faspex5Send`):
-this downloads the SDK, installs the dependencies, and generates the gRPC stub code.
-Then, in this folder:
-
-```bash
-java -cp build/libs/java_samples-*-all.jar -Djava.util.logging.config.file=logging.properties \
-  examples.Faspex5Send /path/to/file
-```
-
-Arguments are the files to transfer.
-The main folder of the repository is found from the current folder: to use another one, set the system property `dir_top` (`-Ddir_top=...`).
-
-## Using `maven` to build the project
-
-The toolchain here uses `gradle`, but `maven` can also be used:
-refer to [gRPC-Java on GitHub](https://github.com/grpc/grpc-java) for a sample Maven configuration.
-
-## Java
-
-No `.jar` or `.class` file from the SDK should be used.
-Instead, the `.proto` file should be used to generate the classes (gRPC stubs).
-
-The Gradle build generates the Java classes from the `.proto` file of the Transfer Daemon SDK.
-Any toolchain can be used to generate the classes with `protoc` and `grpc-java`.
-
-```mermaid
-flowchart LR
-    subgraph app [Application]
-        classes[App classes] --> stubs[Generated stub classes]
-    end
-    proto[proto file] -- compile --> stubs
-    classes -- "API (REST)" --> faspex[Faspex]
-    stubs -- gRPC --> transferd
-    subgraph native [Native executables]
-        transferd --> ascp
-    end
-    ascp -- "FASP transfer" --> hsts[HSTS]
-    faspex -- "API (REST)" --> hsts
-```
-
-Classes are compiled for Java 25 (`--release 25`) with the JDK used by Gradle: any JDK 25 or newer.
+No `.jar` or `.class` file of the SDK is used.
 
 To use a specific JDK, set the environment variable `JAVA_HOME`, for example on macOS:
 
@@ -57,14 +20,57 @@ To use a specific JDK, set the environment variable `JAVA_HOME`, for example on 
 JAVA_HOME=$(/usr/libexec/java_home -v 25) make
 ```
 
+## Run the samples
+
+First, create the [configuration file](../../README.md#configuration-file).
+Then, in this folder:
+
+```bash
+make list             # names of the samples
+make .tested/Server   # run one sample
+make                  # run all samples
+```
+
+The names are those of the other languages, in PascalCase: `faspex5_remote` is `Faspex5Remote`.
+
+To check the code, without server nor configuration file:
+
+```bash
+make build test lint
+```
+
+`make format` formats the code with the Eclipse formatter ([`eclipse-formatter.properties`](eclipse-formatter.properties)).
+
+## Run a sample manually
+
+To run a sample without `make`, for example in a debugger,
+first run it once with `make` (for example `make .tested/Faspex5`):
+this downloads the SDK, installs the dependencies, and generates the gRPC stub code.
+Then, in this folder:
+
+```bash
+java -cp build/libs/java_samples-0.1-all.jar examples.Faspex5 /path/to/file
+```
+
+Arguments are the files to transfer.
+The main folder of the repository is found from the current folder: to use another one, set the environment variable `DIR_TOP`.
+
+## Samples only in Java
+
+These samples need the identifier of the transfer before its end: they use the API of the Transfer Daemon directly.
+They follow the transfer in a second thread, and stop after a maximum time.
+
+- `ServerPersistent`: adds files over time to the same transfer session (`FILE_PERSISTENT`).
+  The number of files and the interval are the parameters `persist_max` and `persist_ms` of the section `server`.
+- `ServerStream`: sends data to the daemon, which writes it to files on the server (`STREAM_TO_FILE_UPLOAD`).
+
 ## gRPC and `protoc` versions
 
-The compilation of the `.proto` file requires:
+The generation of the stub code requires `protoc`, and its plugin for `grpc-java`: Gradle downloads both.
 
-- `protoc`
-- gRPC for Java (`grpc-java`)
+The versions of `protoc`, `protobuf-java` and `grpc-java` must be compatible (defined in [`build.gradle`](build.gradle)).
+See the `README.md` in the branch of the `grpc-java` repository that you are using,
+for example: [gRPC Java 1.84.x](https://github.com/grpc/grpc-java/tree/v1.84.x)
 
-It is important that compatible versions of `protoc` and `grpc-java` are used (defined in `build.gradle`).
-
-One way to check the compatibility is to read the `README.md` from the branch of the `grpc-java` repository
-that you are using, for example: [gRPC Java 1.84.x](https://github.com/grpc/grpc-java/tree/v1.84.x)
+Any toolchain can generate the classes. To use `maven` instead of `gradle`,
+refer to [gRPC-Java on GitHub](https://github.com/grpc/grpc-java) for a sample configuration.

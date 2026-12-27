@@ -1,25 +1,52 @@
 package utils;
 
-// https://github.com/Mastercard/client-encryption-java/blob/main/src/main/java/com/mastercard/developer/utils/Crypto.java
-
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
+import java.nio.ByteBuffer;
 import java.nio.file.Files;
-import java.nio.file.Paths;
+import java.nio.file.Path;
+import java.security.GeneralSecurityException;
 import java.security.KeyFactory;
 import java.security.PrivateKey;
-import java.security.GeneralSecurityException;
 import java.security.spec.PKCS8EncodedKeySpec;
 import java.util.Base64;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
- * Load RSA private keys: PKCS#1 or PKCS#8, in PEM or DER format. One can also use Bouncy Castle.
+ * Load RSA private keys in PEM format: PKCS#1 or PKCS#8.
+ *
+ * <p>Inspired by class {@code Crypto} of <a href="https://github.com/Mastercard/client-encryption-java">Mastercard
+ * client-encryption-java</a>. One can also use Bouncy Castle.
  */
-public final class Crypto {
-    private static final String PKCS_1_PEM_HEADER = "-----BEGIN RSA PRIVATE KEY-----";
-    private static final String PKCS_1_PEM_FOOTER = "-----END RSA PRIVATE KEY-----";
-    private static final String PKCS_8_PEM_HEADER = "-----BEGIN PRIVATE KEY-----";
-    private static final String PKCS_8_PEM_FOOTER = "-----END PRIVATE KEY-----";
+final class Crypto {
+    // group 1: `RSA ` for PKCS#1, else PKCS#8. Group 2: key in base64
+    private static final Pattern PEM_REGEX = Pattern
+            .compile("-----BEGIN (RSA )?PRIVATE KEY-----([^-]+)-----END (?:RSA )?PRIVATE KEY-----");
+    // start of a key in PKCS#8 format, before the total length
+    private static final byte[] PKCS8_SEQUENCE = {0x30, (byte) 0x82};
+    // then: version 0, algorithm 1.2.840.113549.1.1.1 (RSA), and start of the PKCS#1 key, before its length
+    private static final byte[] PKCS8_RSA = {
+        0x02,
+        0x01,
+        0x00,
+        0x30,
+        0x0D,
+        0x06,
+        0x09,
+        0x2A,
+        (byte) 0x86,
+        0x48,
+        (byte) 0x86,
+        (byte) 0xF7,
+        0x0D,
+        0x01,
+        0x01,
+        0x01,
+        0x05,
+        0x00,
+        0x04,
+        (byte) 0x82
+    };
 
     /** Utility class: no instance. */
     private Crypto() {}
@@ -27,83 +54,40 @@ public final class Crypto {
     /**
      * Load a private key from a file.
      *
-     * @param keyFilePath path of the key file, {@code ~} for home folder
+     * @param keyFile path of the key file
      * @return private key
-     * @throws GeneralSecurityException if the key is invalid
      * @throws IOException if the file cannot be read
      */
-    public static PrivateKey loadKey(String keyFilePath)
-            throws GeneralSecurityException, IOException {
-        byte[] keyDataBytes = Files.readAllBytes(
-                Paths.get(keyFilePath.replaceFirst("^~", System.getProperty("user.home"))));
-        String keyDataString = new String(keyDataBytes, StandardCharsets.UTF_8);
-
-        if (keyDataString.contains(PKCS_1_PEM_HEADER)) {
-            // OpenSSL / PKCS#1 Base64 PEM encoded file
-            keyDataString = keyDataString.replace(PKCS_1_PEM_HEADER, "");
-            keyDataString = keyDataString.replace(PKCS_1_PEM_FOOTER, "");
-            return readPkcs1PrivateKey(Base64.getMimeDecoder().decode(keyDataString));
-        } else if (keyDataString.contains(PKCS_8_PEM_HEADER)) {
-            // PKCS#8 Base64 PEM encoded file
-            keyDataString = keyDataString.replace(PKCS_8_PEM_HEADER, "");
-            keyDataString = keyDataString.replace(PKCS_8_PEM_FOOTER, "");
-            return readPkcs8PrivateKey(Base64.getMimeDecoder().decode(keyDataString));
+    static PrivateKey loadKey(Path keyFile) throws IOException {
+        Matcher pem = PEM_REGEX.matcher(Files.readString(keyFile));
+        if (!pem.find()) {
+            throw new IllegalArgumentException("Not a private key in PEM format: " + keyFile);
         }
-
-        // We assume it's a PKCS#8 DER encoded binary file
-        return readPkcs8PrivateKey(Files.readAllBytes(Paths.get(keyFilePath)));
+        byte[] key = Base64.getMimeDecoder().decode(pem.group(2));
+        if (pem.group(1) != null) {
+            key = pkcs1ToPkcs8(key);
+        }
+        try {
+            return KeyFactory.getInstance("RSA").generatePrivate(new PKCS8EncodedKeySpec(key));
+        } catch (GeneralSecurityException e) {
+            throw new IllegalArgumentException("Invalid private key: " + keyFile, e);
+        }
     }
 
     /**
-     * Decode a private key in PKCS#8 format.
+     * Convert a private key from PKCS#1 to PKCS#8, the only format supported by Java.
      *
-     * @param pkcs8Bytes key in PKCS#8 DER format
-     * @return private key
+     * @param pkcs1Key key in PKCS#1 DER format, of at least 256 bytes: the lengths are written on 2 bytes
+     * @return key in PKCS#8 DER format
      */
-    private static PrivateKey readPkcs8PrivateKey(byte[] pkcs8Bytes)
-            throws GeneralSecurityException {
-        KeyFactory keyFactory = KeyFactory.getInstance("RSA", "SunRsaSign");
-        PKCS8EncodedKeySpec keySpec = new PKCS8EncodedKeySpec(pkcs8Bytes);
-        return keyFactory.generatePrivate(keySpec);
-    }
-
-    /**
-     * Decode a private key in PKCS#1 format.
-     *
-     * @param pkcs1Bytes key in PKCS#1 DER format
-     * @return private key
-     */
-    private static PrivateKey readPkcs1PrivateKey(byte[] pkcs1Bytes)
-            throws GeneralSecurityException {
-        // We can't use Java internal APIs to parse ASN.1 structures,
-        // so we build a PKCS#8 key Java can understand
-        int pkcs1Length = pkcs1Bytes.length;
-        int totalLength = pkcs1Length + 22;
-        byte[] pkcs8Header = new byte[] { //
-                // Sequence + total length
-                0x30, (byte) 0x82, (byte) ((totalLength >> 8) & 0xff), (byte) (totalLength & 0xff), //
-                // Integer (0)
-                0x2, 0x1, 0x0, //
-                // Sequence: 1.2.840.113549.1.1.1, NULL
-                0x30, 0xD, 0x6, 0x9, 0x2A, (byte) 0x86, 0x48, (byte) 0x86, (byte) 0xF7, 0xD, 0x1,
-                0x1, 0x1, 0x5, 0x0, //
-                // Octet string + length
-                0x4, (byte) 0x82, (byte) ((pkcs1Length >> 8) & 0xff), (byte) (pkcs1Length & 0xff)};
-        byte[] pkcs8bytes = join(pkcs8Header, pkcs1Bytes);
-        return readPkcs8PrivateKey(pkcs8bytes);
-    }
-
-    /**
-     * Concatenate two byte arrays.
-     *
-     * @param byteArray1 first bytes
-     * @param byteArray2 last bytes
-     * @return concatenated bytes
-     */
-    private static byte[] join(byte[] byteArray1, byte[] byteArray2) {
-        byte[] bytes = new byte[byteArray1.length + byteArray2.length];
-        System.arraycopy(byteArray1, 0, bytes, 0, byteArray1.length);
-        System.arraycopy(byteArray2, 0, bytes, byteArray1.length, byteArray2.length);
-        return bytes;
+    private static byte[] pkcs1ToPkcs8(byte[] pkcs1Key) {
+        int contentLength = PKCS8_RSA.length + Short.BYTES + pkcs1Key.length;
+        return ByteBuffer.allocate(PKCS8_SEQUENCE.length + Short.BYTES + contentLength)
+                .put(PKCS8_SEQUENCE)
+                .putShort((short) contentLength)
+                .put(PKCS8_RSA)
+                .putShort((short) pkcs1Key.length)
+                .put(pkcs1Key)
+                .array();
     }
 }

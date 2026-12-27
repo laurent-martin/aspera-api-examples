@@ -1,8 +1,8 @@
-# Ignore Gradle project-specific cache directory
+# Gradle
 .gradle/
+build/
+# IDE
 .settings/
 .project
-# Ignore Gradle build output directory
-build/
-gradle.properties
+.classpath
 bin/

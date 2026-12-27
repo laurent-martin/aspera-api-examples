@@ -1,34 +1,37 @@
 DIR_TOP=$(realpath ../..)/
-TEST_CASES=Minimal Aoc Node ServerFileUploadV1Example ServerFileDownloadV2Example PersistentUploadExample Faspex5Send
-# COSFileUploadExample
+TEST_CASES=Minimal Server ServerV2 Node NodeV2 Shares Faspex5 Faspex5Remote Aoc Cos ServerPersistent ServerStream
 include $(DIR_TOP)common.mak
+# location of sample code
+SRC=src/main/java/
+EXAMPLES=$(SRC)examples/
 # same as in settings.gradle
 PROJECT_NAME=java_samples
 # get version from build.gradle
 PROJECT_VERSION=$(shell sed -nEe 's/^version.*"([^"]*)".*/\1/p' build.gradle)
+# jar with all samples and their dependencies
 SAMPLE_JAR=build/libs/$(PROJECT_NAME)-$(PROJECT_VERSION)-all.jar
-# cspell:disable
-JAVA_PROPS=\
--Ddir_top=$(DIR_TOP) \
--Djava.util.logging.config.file=logging.properties
-GRADLE_PROPS=\
--Pproto_file=$(notdir $(SDK_FILE_PROTO)) \
--Pproto_dir=$(dir $(SDK_FILE_PROTO))
-# cspell:enable
+# the stub code is generated from the proto file of the SDK
+GRADLE=gradle -Pproto_dir=$(dir $(SDK_FILE_PROTO))
+# Run all samples
 all:: $(TEST_FLAGS)
-$(DIR_TESTED_FLAG)%: $(GBL_FILE_SAMPLE) $(FILES_RUNTIME) $(SAMPLE_JAR)
-	@echo "== Test: $(notdir $@) ==========================="
-	java -cp $(SAMPLE_JAR) $(JAVA_PROPS) examples.$(notdir $@) $(GBL_FILE_SAMPLE)
-	@sleep 2
-	@mkdir -p $(DIR_TESTED_FLAG)
+# Run one sample
+$(DIR_TESTED_FLAG)%: $(EXAMPLES)%.java $(SAMPLE_JAR) $(GBL_FILE_SAMPLE) $(FILES_RUNTIME)
+	$(SAMPLE_BEGIN)
+	java -cp $(SAMPLE_JAR) examples.$(notdir $@) $(GBL_FILE_SAMPLE)
+	$(SAMPLE_END)
+build:: $(SAMPLE_JAR)
+test:: $(SDK_FILE_PROTO)
+	DIR_TOP=$(DIR_TEST_DATA) $(GRADLE) test
+# the compiler also checks the code and its documentation: see build.gradle
+lint:: $(SDK_FILE_PROTO)
+	$(GRADLE) spotlessCheck testClasses
+format::
+	$(GRADLE) spotlessApply
+# generate the stub code, compile the samples, and create the jar with the dependencies
+$(SAMPLE_JAR): $(shell find $(SRC) -name '*.java') build.gradle settings.gradle $(SDK_FILE_PROTO)
+	$(GRADLE) shadowJar
 	@touch $@
-build:: $(SDK_FILE_PROTO) $(SAMPLE_JAR)
-$(SAMPLE_JAR): $(shell find src -name "*.java") build.gradle
-	gradle -version
-	gradle build $(GRADLE_PROPS)
 clean::
-	rm -fr .gradle bin
-clean_lang:
-	if test -d .gradle;then gradle clean $(GRADLE_PROPS); fi
+	rm -fr build bin
 clobber::
-	rm -fr build
+	rm -fr .gradle

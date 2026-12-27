@@ -1,48 +1,49 @@
 package examples;
 
-import org.json.JSONObject;
-import org.json.JSONArray;
+import java.io.IOException;
 import java.net.URI;
-import java.util.logging.Level;
 import java.util.logging.Logger;
+import org.json.JSONObject;
 import utils.Configuration;
 import utils.TransferClient;
 
-/**
- * Sample: upload one file to HSTS with SSH credentials, with a transfer spec V1.
- */
-public class ServerFileUploadV1Example {
-    private static final Logger LOGGER =
-            Logger.getLogger(ServerFileUploadV1Example.class.getName());
+/** HSTS: upload files with SSH credentials, and a transfer spec V1. */
+public final class Server {
+    private static final Logger LOGGER = Logger.getLogger(Server.class.getName());
+    // port of SSH on an HSTS, if not specified in the URL
+    private static final int SSH_DEFAULT_PORT = 33001;
+
+    private Server() {}
 
     /**
-     * Execute the sample.
+     * Run the sample.
      *
-     * @param args command line arguments: files to transfer
-     * @throws Exception on error
+     * @param args files to transfer
+     * @throws IOException on error of a server or of the transfer
+     * @throws InterruptedException if the wait is interrupted
      */
-    public static void main(String... args) throws Exception {
-        final Configuration config = new Configuration(args);
-        final TransferClient transferClient = new TransferClient(config);
-        try {
-            final URI fasp_url = new URI(config.getParamStr("server", "url"));
-            // transfer spec version 1 (JSON)
-            final JSONObject transferSpecV1 = new JSONObject()//
-                    .put("title", "server upload V1")//
-                    .put("remote_host", fasp_url.getHost())//
-                    .put("ssh_port", fasp_url.getPort())//
-                    .put("remote_user", config.getParamStr("server", "username"))//
-                    .put("remote_password", config.getParamStr("server", "password"))//
-                    .put("direction", "send")//
-                    .put("destination_root", config.getParamStr("server", "folder_upload"))//
-                    .put("paths", new JSONArray()//
-                            .put(new JSONObject()//
-                                    .put("source", "faux:///10m?10m")));
-            // execute transfer
-            LOGGER.log(Level.INFO, "Uploading file");
-            transferClient.start_transfer_and_wait(transferSpecV1);
-        } finally {
-            transferClient.shutdown();
+    public static void main(String... args) throws IOException, InterruptedException {
+        Configuration config = new Configuration(args);
+
+        // the daemon is stopped at the end of the block
+        try (TransferClient transferClient = new TransferClient(config)) {
+            URI serverUrl = URI.create(config.param("server", "url"));
+            if (!"ssh".equals(serverUrl.getScheme())) {
+                throw new IllegalArgumentException("Expecting SSH URL: " + serverUrl);
+            }
+
+            // `direction` is relative to the client: `send` is an upload, `receive` is a download
+            JSONObject tSpec = new JSONObject()
+                    .put("direction", "send")
+                    .put("remote_host", serverUrl.getHost())
+                    .put("ssh_port", serverUrl.getPort() == -1 ? SSH_DEFAULT_PORT : serverUrl.getPort())
+                    .put("remote_user", config.param("server", "username"))
+                    .put("remote_password", config.param("server", "password"))
+                    .put("destination_root", config.param("server", "folder_upload"));
+            config.addSources(tSpec, "paths");
+
+            LOGGER.info("Uploading files");
+            transferClient.startTransferAndWait(tSpec);
         }
     }
 }

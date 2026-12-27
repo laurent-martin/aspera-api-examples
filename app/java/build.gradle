@@ -1,68 +1,83 @@
-// groovy
 plugins {
     id 'java'
-    id 'application'
-    // Creation of fat Jar file (version 9.x requires Gradle 9):
-    // https://plugins.gradle.org/plugin/com.gradleup.shadow
-    // https://gradleup.com/shadow/
+    // fat jar: https://plugins.gradle.org/plugin/com.gradleup.shadow
     id 'com.gradleup.shadow' version '9.6.1'
-    // https://plugins.gradle.org/plugin/com.google.protobuf
+    // gRPC stub code: https://plugins.gradle.org/plugin/com.google.protobuf
     id 'com.google.protobuf' version '0.10.0'
-    //id 'idea' // use the idea plugin if using Jetbrains IntelliJ
+    // format of the code: https://plugins.gradle.org/plugin/com.diffplug.spotless
+    id 'com.diffplug.spotless' version '8.12.0'
 }
 
 group = 'com.ibm.aspera'
 version = "0.1"
 
-// If compilation lead to missing symbol:
-// check that gRPC and protoc versions are compatible
-// protoc version: same as protobuf-java used by grpc-protobuf
 // https://mvnrepository.com/artifact/io.grpc/grpc-protobuf
 def grpcVersion = '1.84.0'
-// https://mvnrepository.com/artifact/com.google.protobuf/protoc
-def protocVersion = '3.25.9'
+// protoc and protobuf-java: same version, else symbols may be missing at compilation
+// 4.x instead of 3.25 required by gRPC: no warning about sun.misc.Unsafe with recent versions of Java
+// https://mvnrepository.com/artifact/com.google.protobuf/protobuf-java
+def protobufVersion = '4.37.1'
 // https://mvnrepository.com/artifact/io.jsonwebtoken/jjwt-api
 def jjwtVersion = '0.13.0'
 
-// Variables that can be set with -Pproto_dir=... -Pproto_file=...
-def proto_dir = project.hasProperty('proto_dir') ? project.getProperty('proto_dir') : "$projectDir/build/resources/main"
-def proto_file = project.hasProperty('proto_file') ? project.getProperty('proto_file') : 'transferd.proto'
-
-def gradleMajorVersion = 9
-def javaMajorVersion = 25
-
-def gv = GradleVersion.current()
-if (gv.baseVersion.version.split('\\.')[0].toInteger() != gradleMajorVersion) {
-    throw new GradleException("Gradle ${gradleMajorVersion}.x is required (found ${gv.version})")
-}
-
-if (!JavaVersion.current().isCompatibleWith(JavaVersion.valueOf("VERSION_${javaMajorVersion}"))) {
-    throw new GradleException("This project requires Java ${javaMajorVersion} (or compatible). Current: ${JavaVersion.current()}")
-}
+// folder of transferd.proto: set by the Makefile with -Pproto_dir=...
+def protoDir = findProperty('proto_dir') ?: '../../tmp/transfer_sdk/api'
+// data of the unit tests, shared by all languages
+def testDataDir = file('../test')
 
 // compile for Java 25 with the current JDK (25 or newer): no specific JDK installation required
-tasks.withType(JavaCompile) {
-    options.release = javaMajorVersion
-    options.compilerArgs << "-Xlint:deprecation"
-}
-
-application {
-  mainClass = 'examples.COSFileUploadExample'
-}
-
-jar {
-  manifest {
-    attributes 'Main-Class': application.mainClass
-  }
+def javaMajorVersion = 25
+if (JavaVersion.current() < JavaVersion.toVersion(javaMajorVersion)) {
+    throw new GradleException("JDK ${javaMajorVersion} or newer is required (found ${JavaVersion.current()})")
 }
 
 repositories {
     mavenCentral()
 }
 
+sourceSets {
+    // gRPC stub code generated from transferd.proto: compiled separately, without lint
+    stubs {
+        proto {
+            srcDir protoDir
+            // not the copies in sub folders
+            exclude '*/**/*.proto'
+        }
+    }
+    main {
+        compileClasspath += stubs.output
+        runtimeClasspath += stubs.output
+    }
+    test {
+        compileClasspath += stubs.output
+        runtimeClasspath += stubs.output
+    }
+}
+
+configurations {
+    // the samples use the same gRPC libraries as the stub code
+    implementation.extendsFrom stubsImplementation
+}
+
+dependencies {
+    stubsImplementation "io.grpc:grpc-protobuf:${grpcVersion}"
+    stubsImplementation "io.grpc:grpc-stub:${grpcVersion}"
+    stubsImplementation "com.google.protobuf:protobuf-java:${protobufVersion}"
+    runtimeOnly "io.grpc:grpc-okhttp:${grpcVersion}"
+    implementation 'org.json:json:20260814'
+    implementation 'org.yaml:snakeyaml:2.7'
+    implementation "io.jsonwebtoken:jjwt-api:${jjwtVersion}"
+    runtimeOnly "io.jsonwebtoken:jjwt-impl:${jjwtVersion}"
+    runtimeOnly "io.jsonwebtoken:jjwt-orgjson:${jjwtVersion}"
+    testImplementation platform('org.junit:junit-bom:5.14.1')
+    testImplementation 'org.junit.jupiter:junit-jupiter'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+// generate the stub code: https://grpc.io/docs/languages/java/generated-code/
 protobuf {
     protoc {
-        artifact = "com.google.protobuf:protoc:${protocVersion}"
+        artifact = "com.google.protobuf:protoc:${protobufVersion}"
     }
     plugins {
         grpc {
@@ -70,7 +85,7 @@ protobuf {
         }
     }
     generateProtoTasks {
-        all().configureEach {
+        ofSourceSet('stubs').configureEach {
             plugins {
                 grpc {}
             }
@@ -78,42 +93,44 @@ protobuf {
     }
 }
 
-clean {
-    delete protobuf.generatedFilesBaseDir
+tasks.withType(JavaCompile).configureEach {
+    options.release = javaMajorVersion
+    options.encoding = 'UTF-8'
 }
 
-sourceSets {
-    main {
-        proto {
-            srcDir proto_dir
-            include proto_file
-            exclude '*/**/*.proto'
-        }
+// lint of the code and of its documentation: any warning is an error
+compileJava {
+    options.compilerArgs += ['-Xlint:all', '-Xdoclint:all,-missing/private', '-Werror']
+}
+compileTestJava {
+    options.compilerArgs += ['-Xlint:all', '-Werror']
+}
+
+// Eclipse formatter: it keeps the line breaks of the code, and does not depend on the version of the JDK
+spotless {
+    java {
+        target 'src/*/java/**/*.java'
+        eclipse().configFile('eclipse-formatter.properties')
+        removeUnusedImports()
     }
 }
 
-// build jar with -all ext with all dependencies in it (runtimeClasspath by default)
+test {
+    useJUnitPlatform()
+    // main folder of the tests
+    environment 'DIR_TOP', testDataDir
+    inputs.dir testDataDir
+}
+
+// jar with all dependencies in it: build/libs/java_samples-<version>-all.jar
 shadowJar {
-    // For grpc exception: NameResolver 'unix' for '...' not supported by transport
+    from sourceSets.stubs.output
+    manifest {
+        attributes 'Main-Class': 'examples.Minimal'
+    }
+    // merge the service files of gRPC, else: NameResolver '...' not supported by transport
     // https://github.com/grpc/grpc-java/issues/10853
     mergeServiceFiles()
     // Shadow 9 excludes duplicate files before transformers are applied: include them, so that service files are merged
     duplicatesStrategy = DuplicatesStrategy.INCLUDE
-}
-
-dependencies {
-    compileOnly    'org.apache.tomcat:annotations-api:6.0.53'
-    implementation "io.grpc:grpc-okhttp:${grpcVersion}"
-    implementation "io.grpc:grpc-protobuf:${grpcVersion}"
-    implementation "io.grpc:grpc-stub:${grpcVersion}"
-    implementation 'org.json:json:20260814'
-    implementation 'org.yaml:snakeyaml:2.7'
-    implementation "io.jsonwebtoken:jjwt-api:${jjwtVersion}"
-    implementation "io.jsonwebtoken:jjwt-impl:${jjwtVersion}"
-    implementation "io.jsonwebtoken:jjwt-gson:${jjwtVersion}"
-    // http://kong.github.io/unirest-java/
-    // https://mvnrepository.com/artifact/com.konghq/unirest-java-core
-    implementation 'com.konghq:unirest-java-core:4.10.1'
-    // JSON support of unirest
-    implementation 'com.konghq:unirest-modules-gson:4.10.1'
 }
