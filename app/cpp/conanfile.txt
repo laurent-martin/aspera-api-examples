@@ -1,13 +1,12 @@
 [requires]
 boost/1.90.0
-magic_enum/0.9.6
 yaml-cpp/0.8.0
-openssl/3.3.2
+openssl/3.5.10
 
 [options]
 # Build only the compiled Boost libraries that the samples use:
-# json, log, process, url, filesystem, regex, and their dependencies (atomic, chrono, container, context, date_time, exception, thread,
-# and serialization: b2 builds it for log, through property_tree).
+# json, log, process, regex, url, and their dependencies (atomic, chrono, container, context, date_time, exception,
+# filesystem, thread, and serialization: b2 builds it for log, through property_tree).
 # Header-only libraries (asio, beast, uuid, algorithm...) are always installed.
 boost/*:without_charconv=True
 boost/*:without_cobalt=True

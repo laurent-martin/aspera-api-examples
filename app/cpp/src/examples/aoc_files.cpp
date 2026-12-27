@@ -1,0 +1,122 @@
+/// @file
+/// @brief Aspera on Cloud (AoC): upload files to the home folder of a workspace (application Files).
+
+#include <boost/json.hpp>
+#include <stdexcept>
+#include <string>
+
+#include "utils/configuration.hpp"
+#include "utils/rest.hpp"
+#include "utils/transfer_client.hpp"
+
+namespace json = boost::json;
+
+// API of AoC: https://developer.ibm.com/apis/catalog?search=%22aspera%20on%20cloud%20api%22
+const std::string AOC_API_URL = "https://api.ibmaspera.com/api/v1";
+const std::string AOC_TOKEN_AUDIENCE = "https://api.asperafiles.com/api/v1/oauth2/token";
+
+/// @brief Find a resource of AoC by its name.
+/// @param aoc_api REST client of AoC
+/// @param endpoint type of resource: `workspaces`, `dropboxes`...
+/// @param name name of the resource
+/// @param query additional query parameters, or none (empty)
+/// @return information about the resource
+json::object lookup_by_name(const utils::Rest& aoc_api, const std::string& endpoint, const std::string& name,
+                            json::object query = {}) {
+    query["q"] = name;
+    const json::value response = aoc_api.read(endpoint, query);
+    const json::array& resources = response.as_array();
+    if (resources.size() != 1) {
+        throw std::runtime_error("Found " + std::to_string(resources.size()) + " " + endpoint + " for " + name);
+    }
+    return resources[0].as_object();
+}
+
+/// @brief Generate the transfer cookie of AoC, that identifies the application and the user.
+/// @param app AoC application, e.g. `files`
+/// @param user_name name of the user
+/// @param user_id identifier of the user: email
+/// @return cookie
+std::string generate_cookie(const std::string& app, const std::string& user_name, const std::string& user_id) {
+    return "aspera.aoc:" + utils::base64_encode(app) + ":" + utils::base64_encode(user_name) + ":" +
+           utils::base64_encode(user_id);
+}
+
+/// @brief Run the sample.
+/// @param config configuration of the samples
+void sample(const utils::Configuration& config) {
+    // the destructor stops the daemon
+    utils::TransferClient transfer_client(config);
+
+    utils::Rest aoc_api(AOC_API_URL);
+    aoc_api.set_auth_bearer({
+        {"token_url", AOC_API_URL + "/oauth2/" + config.param("aoc", "org") + "/token"},
+        {"key_pem_path", config.param("aoc", "private_key")},
+        {"client_id", config.param("aoc", "client_id")},
+        {"client_secret", config.param("aoc", "client_secret")},
+        {"iss", config.param("aoc", "client_id")},
+        {"aud", AOC_TOKEN_AUDIENCE},
+        {"sub", config.param("aoc", "user_email")},
+        {"org", config.param("aoc", "org")},
+    });
+    aoc_api.set_default_scope("user:all");
+
+    LOGGER(info) << "Getting user information";
+    const json::value user_info = aoc_api.read("self");
+
+    LOGGER(info) << "Getting workspace";
+    const json::object workspace_info = lookup_by_name(aoc_api, "workspaces", config.param("aoc", "workspace"));
+
+    // the node is the HSTS of the home folder of the workspace
+    LOGGER(info) << "Getting node information";
+    const json::value node_info = aoc_api.read("nodes/" + utils::to_text(workspace_info.at("home_node_id")));
+    const json::value& folder_id = workspace_info.at("home_file_id");
+
+    // AoC does not provide the transfer spec: the client builds it, with a bearer token for the node
+    // tags of the transfer spec:
+    // - `node`: mandatory, HSTS authorizes the bearer token for this access key and folder
+    // - `app`, `files`: mandatory, AoC links the transfer to the folder
+    // - `usage_id`, `xfer_retry`: optional
+    LOGGER(info) << "Getting transfer spec";
+    const std::string node_scope = "node." + utils::to_text(node_info.at("access_key")) + ":user:all";
+    json::object t_spec = {
+        {"direction", "send"},
+        {"remote_host", node_info.at("host")},
+        {"remote_user", "xfer"},
+        {"ssh_port", 33001},
+        {"fasp_port", 33001},
+        {"token", aoc_api.bearer_authorization(node_scope)},
+        {"cookie",
+         generate_cookie("files", utils::to_text(user_info.at("name")), utils::to_text(user_info.at("email")))},
+        {"create_dir", true},
+        {"target_rate_kbps", 100000},
+        {"tags",
+         {
+             {"aspera",
+              {
+                  {"app", "files"},
+                  {"files",
+                   {
+                       {"node_id", node_info.at("id")},
+                       {"parentCwd", utils::to_text(node_info.at("id")) + ":" + utils::to_text(folder_id)},
+                       {"files_transfer_action", "upload_file"},
+                       {"workspace_name", workspace_info.at("name")},
+                       {"workspace_id", workspace_info.at("id")},
+                   }},
+                  {"node",
+                   {
+                       {"access_key", node_info.at("access_key")},
+                       {"file_id", folder_id},
+                   }},
+                  {"usage_id", "aspera.files.workspace." + utils::to_text(workspace_info.at("id"))},
+                  {"xfer_retry", 3600},
+              }},
+         }},
+    };
+    config.add_sources(t_spec, "paths");
+
+    LOGGER(info) << "Uploading files";
+    transfer_client.start_transfer_and_wait(t_spec);
+}
+
+int main(int argc, char* argv[]) { return utils::run_sample(argc, argv, sample); }

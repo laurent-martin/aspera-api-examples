@@ -1,64 +1,46 @@
-# C++ Examples
+# C++ examples
 
-The toolchain uses `cmake` and `conan`, with C++17.
-
-The following C++ libraries are used:
-
-- boost
-- yaml-cpp
-- magic_enum
-- openssl
-
-These libraries are used only by the examples: they are not required to use the Aspera Transfer Daemon SDK.
-
-`conan` builds them from source the first time, in `.conan2`.
-Only the compiled Boost libraries used by the samples are built: see `[options]` in `conanfile.txt`.
-To use another compiled Boost library, remove its `without_` option.
+Samples use `boost` for REST calls, JSON and logs, `openssl` for TLS and signatures, `yaml-cpp` for the configuration file,
+and gRPC for the Transfer Daemon:
+refer to [`conanfile.txt`](conanfile.txt).
 
 ## Requirements
 
-The following tools are used.
-
-### `gcc`
-
-```console
-ubuntu$ sudo apt-get install build-essential
-redhat$ sudo dnf install gcc-c++
-```
-
-### `cmake`
-
-[Website](https://cmake.org/)
+- GNU make
+- a C++17 compiler: `gcc`, or `clang` (on macOS, `xcode-select --install`)
+- [`cmake`](https://cmake.org/) 3.28 or newer
+- [`conan`](https://conan.io/) 2
+- the gRPC and protobuf libraries, `protoc` and `grpc_cpp_plugin`: [gRPC C++ Quickstart](https://grpc.io/docs/languages/cpp/quickstart/)
+- Python 3, only for `make lint` and `make format`: they install `clang-format` in `.venv`
 
 ```console
-redhat$ sudo dnf install cmake
+macos$ brew install cmake conan protobuf grpc
+ubuntu$ sudo apt-get install build-essential cmake protobuf-compiler libprotobuf-dev libgrpc++-dev protobuf-compiler-grpc
+redhat$ sudo dnf install gcc-c++ cmake protobuf-compiler protobuf-devel grpc-devel grpc-plugins python3-pip
+linux$ pip install conan
 ```
 
-### `conan`
+`make` installs the other libraries with `conan` in `.conan2`,
+and generates the gRPC stub code from `transferd.proto` with `protoc`.
+`conan` builds the libraries from source if it does not find them for your compiler: this can take several minutes the first time.
 
-[Website](https://conan.io/)
+To use the stub code provided in the SDK instead, comment out the line `CPP_GRPC_SDK_DIR=` in the [`Makefile`](Makefile).
 
-```console
-redhat$ sudo dnf install -y python3-pip
-linux$ sudo pip install conan
-```
+## Run the samples
 
-### `protoc` and `grpc_cpp_plugin`
-
-[gRPC C++ Quickstart](https://grpc.io/docs/languages/cpp/quickstart/).
-
-The gRPC and protobuf libraries come from the system, not from `conan`.
-
-```console
-macos$ brew install protobuf grpc
-ubuntu$ sudo apt-get install protobuf-compiler libprotobuf-dev libgrpc++-dev protobuf-compiler-grpc
-redhat$ sudo dnf install -y protobuf-compiler protobuf-devel
-```
-
-## Build and Run
+First, create the [configuration file](../../README.md#configuration-file).
+Then, in this folder:
 
 ```bash
-make
+make list             # names of the samples
+make .tested/server   # run one sample
+make                  # run all samples
+```
+
+To check the code, without server nor configuration file:
+
+```bash
+make build test lint
 ```
 
 ## Run a sample manually
@@ -73,10 +55,33 @@ cmake --build build --target faspex5
 build/faspex5 /path/to/file
 ```
 
+`cmake --build` rebuilds the sample after a change of the source code.
+
 Arguments are the files to transfer.
 The main folder of the repository is found from the current folder: to use another one, set the environment variable `DIR_TOP`.
 
-`cmake --build` rebuilds the sample after a change of the source code.
+## Structure of the samples
+
+Each sample:
+
+- reads the configuration file and sets up logs: `Configuration` ([`src/utils/configuration.hpp`](src/utils/configuration.hpp))
+- calls the application API to get a **transfer spec**: `Rest` ([`src/utils/rest.hpp`](src/utils/rest.hpp))
+- starts the Transfer Daemon and the transfer, and waits for its end:
+  `TransferClient::start_transfer_and_wait` ([`src/utils/transfer_client.hpp`](src/utils/transfer_client.hpp))
+- stops the daemon: the destructor of `TransferClient` calls `shutdown`, also on error
+
+The function `run_sample`, called by `main`, logs the error of the sample and gives the exit code.
+
+The sample `minimal` does not use `TransferClient`: read it first to see the calls of the Transfer Daemon API.
+
+## Libraries
+
+The libraries of `conanfile.txt` are used only by the samples: they are not required to use the Transfer Daemon SDK.
+Only the compiled Boost libraries used by the samples are built: see `[options]` in `conanfile.txt`.
+To use another compiled Boost library, remove its `without_` option.
+
+HTTPS uses the CA certificates of the system.
+To use other certificates, set the environment variable `SSL_CERT_FILE` (file in PEM format).
 
 ## Known issues
 

@@ -1,74 +1,70 @@
-#include <iostream>
-#include <stdexcept>
+/// @file
+/// @brief Faspex: send a package with local files to myself.
+
+#include <boost/json.hpp>
 #include <string>
 
 #include "utils/configuration.hpp"
 #include "utils/rest.hpp"
 #include "utils/transfer_client.hpp"
 
-const std::string F5_API_PATH_V5 = "/api/v5";
-const std::string F5_API_PATH_TOKEN = "/auth/token";
-const std::string package_name = "Sample package";
-const int transfer_sessions = 1;  // Typically, 1
+namespace json = boost::json;
 
-int main(const int argc, const char* const argv[]) {
-    utils::Configuration config(argc, argv);
+// paths below the URL of Faspex
+const std::string FASPEX_API_PATH = "/api/v5";
+const std::string FASPEX_TOKEN_PATH = "/auth/token";
+const std::string PACKAGE_NAME = "Sample package";
+// number of parallel transfer sessions (typically, 1)
+constexpr int TRANSFER_SESSIONS = 1;
+// files of at least this size, in bytes, are split between sessions
+constexpr int MULTI_SESSION_THRESHOLD = 500000;
+
+/// @brief Run the sample.
+/// @param config configuration of the samples
+void sample(const utils::Configuration& config) {
+    // the destructor stops the daemon
     utils::TransferClient transfer_client(config);
-    try {
-        // Create the REST client for the Faspex 5 API
-        std::string faspex_url = config.param_str({"faspex5", "url"}) + F5_API_PATH_V5;
-        utils::Rest f5_api(faspex_url);
-        f5_api.set_verify(config.param_bool({"faspex5", "verify"}, true));
 
-        // Set up bearer token authentication
-        f5_api.set_auth_bearer(  //
-            {{"token_url", config.param_str({"faspex5", "url"}) + F5_API_PATH_TOKEN},
-             {"key_pem_path", config.param_str({"faspex5", "private_key"})},
-             {"client_id", config.param_str({"faspex5", "client_id"})},
-             {"client_secret", config.param_str({"faspex5", "client_secret"})},
-             {"iss", config.param_str({"faspex5", "client_id"})},
-             {"aud", config.param_str({"faspex5", "client_id"})},
-             {"sub", "user:" + config.param_str({"faspex5", "username"})}});
+    const std::string faspex_url = config.param("faspex5", "url");
+    utils::Rest faspex_api(faspex_url + FASPEX_API_PATH);
+    faspex_api.set_verify(config.param<bool>("faspex5", "verify", true));
+    faspex_api.set_auth_bearer({
+        {"token_url", faspex_url + FASPEX_TOKEN_PATH},
+        {"key_pem_path", config.param("faspex5", "private_key")},
+        {"client_id", config.param("faspex5", "client_id")},
+        {"client_secret", config.param("faspex5", "client_secret")},
+        {"iss", config.param("faspex5", "client_id")},
+        {"aud", config.param("faspex5", "client_id")},
+        {"sub", "user:" + config.param("faspex5", "username")},
+    });
+    faspex_api.set_default_scope();
 
-        f5_api.set_default_scope("");
+    // this allocates a folder for the package on the storage
+    // the type of a recipient is `user` by default: see faspex5_remote for a shared inbox
+    LOGGER(info) << "Creating package";
+    const json::object recipient = {{"name", config.param("faspex5", "username")}};
+    const json::object package_request = {
+        {"title", PACKAGE_NAME},
+        {"recipients", json::array{recipient}},
+    };
+    const json::value package_info = faspex_api.create("packages", package_request);
 
-        // Create a new package with Faspex 5 API
-        LOGGER(info) << "Creating package";
-        json::object package_info = f5_api.create(
-            "packages",
-            {{"title", package_name},
-             {"recipients", json::array{
-                                json::object{
-                                    {"name", config.param_str({"faspex5", "username"})}}}}}).as_object();
-
-        // Build payload to specify files to send
-        json::object upload_request = json::object{};
-        config.add_sources(upload_request, "paths");
-
-        LOGGER(info) << "Getting transfer spec";
-        // transfer_type=connect: transfer spec for a web client, also usable by the Transfer SDK
-        std::ostringstream endpoint;
-        endpoint << "packages/" << package_info.at("id").as_string().c_str() << "/transfer_spec/upload";
-        json::object t_spec = f5_api.create(endpoint.str(), upload_request, {{"transfer_type", "connect"}}).as_object();
-
-        // Optional: Multi session
-        if (transfer_sessions != 1) {
-            t_spec.at("multi_session") = transfer_sessions;
-            t_spec.at("multi_session_threshold") = 500000;
-        }
-
-        // Add file list in transfer spec
-        config.add_sources(t_spec, "paths");
-
-        // Remove `authentication`: not used by the Transfer SDK
-        t_spec.erase("authentication");
-
-        // Finally, send files to package folder on server
-        LOGGER(info) << "Uploading files";
-        transfer_client.transfer_start_and_wait(t_spec);
-        return 0;
-    } catch (const std::exception& e) {
-        LOGGER(error) << e.what();
-        return 1;
+    LOGGER(info) << "Getting transfer spec";
+    json::object upload_request;
+    config.add_sources(upload_request, "paths");
+    // transfer_type=connect: transfer spec for a web client, also usable by the Transfer Daemon
+    const std::string endpoint = "packages/" + utils::to_text(package_info.at("id")) + "/transfer_spec/upload";
+    json::object t_spec = faspex_api.create(endpoint, upload_request, {{"transfer_type", "connect"}}).as_object();
+    // not used by the Transfer Daemon (`stable_erase` keeps the order of the other parameters)
+    t_spec.stable_erase("authentication");
+    if (TRANSFER_SESSIONS != 1) {
+        t_spec["multi_session"] = TRANSFER_SESSIONS;
+        t_spec["multi_session_threshold"] = MULTI_SESSION_THRESHOLD;
     }
+    config.add_sources(t_spec, "paths");
+
+    LOGGER(info) << "Uploading files";
+    transfer_client.start_transfer_and_wait(t_spec);
 }
+
+int main(int argc, char* argv[]) { return utils::run_sample(argc, argv, sample); }

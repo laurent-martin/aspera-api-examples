@@ -1,34 +1,43 @@
+/// @file
+/// @brief HSTS: upload files with SSH credentials, and a transfer spec V1.
+
+#include <boost/json.hpp>
+#include <boost/url/url.hpp>
+#include <stdexcept>
+#include <string>
+
 #include "utils/configuration.hpp"
 #include "utils/transfer_client.hpp"
 
-int main(int argc, char* argv[]) {
-    utils::Configuration config(argc, argv);
+namespace json = boost::json;
+
+// port of SSH on an HSTS, if not specified in the URL
+constexpr int SSH_DEFAULT_PORT = 33001;
+
+/// @brief Run the sample.
+/// @param config configuration of the samples
+void sample(const utils::Configuration& config) {
+    // the destructor stops the daemon
     utils::TransferClient transfer_client(config);
-    try {
-        std::string server_url = config.param_str({"server", "url"});
-        auto server_uri = boost::urls::parse_uri(server_url).value();
-        if (server_uri.scheme() != "ssh") {
-            throw std::runtime_error("Expecting SSH URL: " + server_url);
-        }
-        // create V2 transfer spec
-        json::object transfer_spec = {
-            {"title", "test with transfer spec V2"},
-            {"remote_host", std::string(server_uri.host())},
-            {"session_initiation",
-             {{"ssh",
-               {{"ssh_port", std::stoi(std::string(server_uri.port()))},
-                {"remote_user", config.param_str({"server", "username"})},
-                {"remote_password", config.param_str({"server", "password"})}}}}},
-            {"direction", "send"},
-            {"assets",
-             {{"destination_root", config.param_str({"server", "folder_upload"})},
-              {"paths", json::array()}}}};
-        config.add_sources(transfer_spec, "assets.paths", true);
-        LOGGER(info) << "Uploading files";
-        transfer_client.transfer_start_and_wait(transfer_spec);
-        return 0;
-    } catch (const std::exception& e) {
-        LOGGER(error) << e.what();
-        return 1;
+
+    const boost::urls::url server_url(config.param("server", "url"));
+    if (server_url.scheme() != "ssh") {
+        throw std::invalid_argument("Expecting SSH URL: " + std::string(server_url.buffer()));
     }
+
+    // `direction` is relative to the client: `send` is an upload, `receive` is a download
+    json::object t_spec = {
+        {"direction", "send"},
+        {"remote_host", server_url.host()},
+        {"ssh_port", server_url.has_port() ? server_url.port_number() : SSH_DEFAULT_PORT},
+        {"remote_user", config.param("server", "username")},
+        {"remote_password", config.param("server", "password")},
+        {"destination_root", config.param("server", "folder_upload")},
+    };
+    config.add_sources(t_spec, "paths");
+
+    LOGGER(info) << "Uploading files";
+    transfer_client.start_transfer_and_wait(t_spec);
 }
+
+int main(int argc, char* argv[]) { return utils::run_sample(argc, argv, sample); }

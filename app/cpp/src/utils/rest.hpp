@@ -1,102 +1,300 @@
+/// @file
+/// @brief Simple REST client.
 #pragma once
 
 #include <openssl/evp.h>
 #include <openssl/pem.h>
 
-#include <boost/algorithm/string.hpp>
-#include <boost/asio.hpp>
+#include <boost/algorithm/string/join.hpp>
+#include <boost/asio/connect.hpp>
+#include <boost/asio/io_context.hpp>
+#include <boost/asio/ip/tcp.hpp>
 #include <boost/asio/ssl.hpp>
-#include <boost/beast.hpp>
+#include <boost/asio/use_future.hpp>
+#include <boost/beast/core.hpp>
+#include <boost/beast/http.hpp>
+#include <boost/beast/version.hpp>
 #include <boost/json.hpp>
-#include <boost/regex.hpp>
-#include <boost/url.hpp>
+#include <boost/system/system_error.hpp>
 #include <boost/url/encode.hpp>
-#include <boost/url/parse.hpp>
-#include <boost/url/rfc/pchars.hpp>
+#include <boost/url/rfc/unreserved_chars.hpp>
+#include <boost/url/url.hpp>
+#include <chrono>
+#include <ctime>
+#include <filesystem>
 #include <fstream>
-#include <sstream>
+#include <iterator>
+#include <map>
+#include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
-#include "configuration.hpp"
-
-namespace json = boost::json;
-namespace http = boost::beast::http;
-namespace ssl = boost::asio::ssl;
+#include "utils/configuration.hpp"
 
 namespace utils {
-inline constexpr const int HTTP_1_1 = 11;
-inline constexpr const int JWT_CLIENT_SERVER_OFFSET_SEC = 60;
-inline constexpr const int JWT_VALIDITY_SEC = 600;
-inline constexpr const char* const MIME_JSON = "application/json";
-inline constexpr const char* const MIME_WWW = "application/x-www-form-urlencoded";
-inline constexpr const char* const IETF_GRANT_JWT = "urn:ietf:params:oauth:grant-type:jwt-bearer";
-inline const json::object empty_value;
-// CA certificates of the system: macOS, Debian/Ubuntu, RHEL
-inline constexpr const char* SYSTEM_CA_BUNDLES[] = {
+namespace asio = boost::asio;
+namespace beast = boost::beast;
+namespace http = boost::beast::http;
+namespace json = boost::json;
+namespace ssl = boost::asio::ssl;
+
+// HTTP headers, or authentication data
+using StringMap = std::map<std::string, std::string>;
+using HttpResponse = http::response<http::string_body>;
+
+// go back in time, to accept a clock difference between client and server
+inline constexpr int JWT_CLIENT_SERVER_OFFSET_SEC = 60;
+// validity of the JWT
+inline constexpr int JWT_VALIDITY_SEC = 600;
+inline const std::string MIME_JSON = "application/json";
+inline const std::string MIME_FORM = "application/x-www-form-urlencoded";
+inline const std::string GRANT_TYPE_JWT = "urn:ietf:params:oauth:grant-type:jwt-bearer";
+// max wait time for a response of the server
+inline constexpr std::chrono::seconds HTTP_TIMEOUT{60};
+// mandatory keys for bearer authentication
+inline const std::vector<std::string> AUTH_DATA_KEYS = {
+    "token_url", "key_pem_path", "client_id", "client_secret", "iss", "aud", "sub",
+};
+// CA certificates of the system (macOS, Debian/Ubuntu, RHEL): the OpenSSL library of Conan has no CA certificates
+inline const std::vector<std::string> SYSTEM_CA_BUNDLES = {
     "/etc/ssl/cert.pem",
     "/etc/ssl/certs/ca-certificates.crt",
-    "/etc/pki/tls/certs/ca-bundle.crt"};
-
-/// @brief Format of the request data.
-enum BodyType {
-    NONE,
-    JSON,
-    WWW
+    "/etc/pki/tls/certs/ca-bundle.crt",
 };
 
-/// @brief Get a string attribute of a JSON object.
-/// @param dict JSON object
-/// @param key name of the attribute
-/// @return value of the attribute
-inline std::string attribute_str(json::object& dict, const std::string& key) {
-    return dict.at(key).as_string().c_str();
+/// @brief Convert a JSON value to text, for URLs and messages.
+/// @param value JSON value, e.g. an identifier: string or number
+/// @return content of the string, or value in JSON
+inline std::string to_text(const json::value& value) {
+    return value.is_string() ? std::string(value.as_string()) : json::serialize(value);
+}
+
+/// @brief Encode query or form parameters.
+/// @param parameters names and values of the parameters
+/// @return encoded parameters: `name1=value1&name2=value2`
+inline std::string url_encode(const json::object& parameters) {
+    std::vector<std::string> encoded;
+    for (const auto& [name, value] : parameters) {
+        encoded.push_back(boost::urls::encode(name, boost::urls::unreserved_chars) + "=" +
+                          boost::urls::encode(to_text(value), boost::urls::unreserved_chars));
+    }
+    return boost::algorithm::join(encoded, "&");
+}
+
+/// @brief Encode text in base64url, without padding.
+/// @param text text to encode
+/// @return base64url string
+inline std::string base64url_encode(const std::string& text) {
+    std::string encoded = base64_encode(text);
+    encoded.erase(encoded.find_last_not_of('=') + 1);
+    for (char& c : encoded) {
+        c = c == '+' ? '-' : c == '/' ? '_' : c;
+    }
+    return encoded;
+}
+
+/// @brief Sign text with an RSA private key, and SHA-256.
+/// @param text text to sign
+/// @param key_pem private key, in PEM format
+/// @return binary signature
+inline std::string sign_rs256(const std::string& text, const std::string& key_pem) {
+    const std::unique_ptr<BIO, decltype(&BIO_free)> bio(
+        BIO_new_mem_buf(key_pem.data(), static_cast<int>(key_pem.size())), BIO_free);
+    const std::unique_ptr<EVP_PKEY, decltype(&EVP_PKEY_free)> key(
+        PEM_read_bio_PrivateKey(bio.get(), nullptr, nullptr, nullptr), EVP_PKEY_free);
+    if (!key) {
+        throw std::runtime_error("Failed to load private key");
+    }
+    const std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> context(EVP_MD_CTX_new(), EVP_MD_CTX_free);
+    const auto* const data = reinterpret_cast<const unsigned char*>(text.data());
+    size_t length = 0;
+    // the first call of EVP_DigestSign gives the maximum length of the signature
+    if (!context || EVP_DigestSignInit(context.get(), nullptr, EVP_sha256(), nullptr, key.get()) != 1 ||
+        EVP_DigestSign(context.get(), nullptr, &length, data, text.size()) != 1) {
+        throw std::runtime_error("Failed to sign with private key");
+    }
+    std::string signature(length, '\0');
+    if (EVP_DigestSign(context.get(), reinterpret_cast<unsigned char*>(signature.data()), &length, data, text.size()) !=
+        1) {
+        throw std::runtime_error("Failed to sign with private key");
+    }
+    signature.resize(length);
+    return signature;
+}
+
+/// @brief Create a JWT signed with RS256.
+/// @param payload claims of the JWT
+/// @param key_pem private key, in PEM format
+/// @return JWT
+inline std::string jwt_encode(const json::object& payload, const std::string& key_pem) {
+    const json::object header = {{"alg", "RS256"}, {"typ", "JWT"}};
+    const std::string unsigned_token =
+        base64url_encode(json::serialize(header)) + "." + base64url_encode(json::serialize(payload));
+    return unsigned_token + "." + base64url_encode(sign_rs256(unsigned_token, key_pem));
+}
+
+/// @brief Read a text file.
+/// @param path path of the file
+/// @return content of the file
+inline std::string read_file(const std::filesystem::path& path) {
+    std::ifstream file(path, std::ios::binary);
+    if (!file) {
+        throw std::runtime_error("Failed to open file: " + path.string());
+    }
+    return {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+}
+
+/// @brief Create the TLS settings of a connection.
+/// @param host name of the server
+/// @param verify false for development servers with a self-signed certificate
+/// @return TLS settings
+inline ssl::context tls_context(const std::string& host, const bool verify) {
+    ssl::context context(ssl::context::tls_client);
+    if (!verify) {
+        context.set_verify_mode(ssl::verify_none);
+        return context;
+    }
+    // CA certificates of the environment: SSL_CERT_FILE and SSL_CERT_DIR
+    context.set_default_verify_paths();
+    for (const auto& ca_bundle : SYSTEM_CA_BUNDLES) {
+        if (std::filesystem::exists(ca_bundle)) {
+            context.load_verify_file(ca_bundle);
+            break;
+        }
+    }
+    context.set_verify_mode(ssl::verify_peer);
+    context.set_verify_callback(ssl::host_name_verification(host));
+    return context;
+}
+
+/// @brief Connect to the server, send a request and read the response.
+/// @param url URL of the request
+/// @param request HTTP request
+/// @param verify false for development servers with a self-signed certificate
+/// @return HTTP response
+inline HttpResponse exchange(const boost::urls::url& url, const http::request<http::string_body>& request,
+                             const bool verify) {
+    asio::io_context io_context;
+    const std::string host = url.host_address();
+    // the default port is the one of the service: `https` or `http`
+    const std::string port = url.has_port() ? url.port() : url.scheme();
+    const auto addresses = asio::ip::tcp::resolver(io_context).resolve(host, port);
+    ssl::context context = tls_context(host, verify);
+    ssl::stream<beast::tcp_stream> tls_stream(io_context, context);
+    beast::tcp_stream& tcp_stream = tls_stream.next_layer();
+    beast::flat_buffer buffer;
+    HttpResponse response;
+    // the timeout applies only to asynchronous operations: start each one, and wait for its end
+    const auto wait = [&io_context](auto operation) {
+        io_context.restart();
+        io_context.run();
+        // this throws an exception on error, the result is not used
+        static_cast<void>(operation.get());
+    };
+    const auto send_request = [&](auto& stream) {
+        wait(http::async_write(stream, request, asio::use_future));
+        wait(http::async_read(stream, buffer, response, asio::use_future));
+    };
+    tcp_stream.expires_after(HTTP_TIMEOUT);
+    wait(tcp_stream.async_connect(addresses, asio::use_future));
+    if (url.scheme() == "https") {
+        // the server selects its certificate with this name (SNI)
+        if (SSL_set_tlsext_host_name(tls_stream.native_handle(), host.c_str()) != 1) {
+            throw std::runtime_error("Failed to set the TLS server name: " + host);
+        }
+        wait(tls_stream.async_handshake(ssl::stream_base::client, asio::use_future));
+        send_request(tls_stream);
+    } else {
+        send_request(tcp_stream);
+    }
+    // the response is complete: close the connection without TLS shutdown, many servers do not answer to it
+    return response;
+}
+
+/// @brief Send an HTTP request, log request and response bodies, and throw an exception on error.
+/// @param method HTTP method
+/// @param url URL without query
+/// @param headers header names and values
+/// @param body request data, or empty
+/// @param query query parameters, or empty
+/// @param verify false for development servers with a self-signed certificate
+/// @return HTTP response
+inline HttpResponse send(const http::verb method, const std::string& url, const StringMap& headers,
+                         const std::string& body, const json::object& query, const bool verify) {
+    LOGGER(debug) << "HTTP " << method << " " << url;
+    boost::urls::url request_url(url);
+    if (!query.empty()) {
+        request_url.set_encoded_query(url_encode(query));
+    }
+    constexpr int http_1_1 = 11;
+    http::request<http::string_body> request(method, request_url.encoded_target(), http_1_1);
+    request.set(http::field::host, request_url.encoded_host_and_port());
+    request.set(http::field::user_agent, BOOST_BEAST_VERSION_STRING);
+    for (const auto& [name, value] : headers) {
+        request.set(name, value);
+    }
+    if (!body.empty()) {
+        log_dump("Request body", body);
+        request.body() = body;
+    }
+    request.prepare_payload();
+    HttpResponse response;
+    try {
+        response = exchange(request_url, request, verify);
+    } catch (const boost::system::system_error& e) {
+        // connection, TLS or timeout error
+        throw std::runtime_error("HTTP request failed for " + std::string(http::to_string(method)) + " " + url + ": " +
+                                 e.code().message());
+    }
+    if (http::to_status_class(response.result()) != http::status_class::successful) {
+        throw std::runtime_error("HTTP " + std::to_string(response.result_int()) + " for " +
+                                 std::string(http::to_string(method)) + " " + url + ": " +
+                                 mask_secrets(response.body()));
+    }
+    if (!response.body().empty()) {
+        log_dump("Response body", response.body());
+    }
+    return response;
 }
 
 /// @brief Simple REST client, with Basic or OAuth 2 JWT Bearer authentication.
 class Rest {
-   private:
-    // base url, including possibly path
-    const std::string _base_url;
-    std::unordered_map<http::field, std::string> _headers;
-    std::unordered_map<std::string, std::string> _auth_data;
-    bool _verify;
-
-   public:
+public:
     /// @brief Create a REST client.
     /// @param base_url base URL of the API
-    Rest(std::string base_url)
-        : _base_url(base_url),
-          _headers(),
-          _auth_data(),
-          _verify(true) {
-    }
+    explicit Rest(const std::string& base_url) : _base_url(base_url) {}
+
     /// @brief Enable or disable the verification of the server certificate.
     /// @param verify false for development servers with a self-signed certificate
-    void set_verify(bool verify) {
-        _verify = verify;
-    }
+    void set_verify(const bool verify) { _verify = verify; }
+
     /// @brief Add headers to all subsequent requests.
-    /// @todo not implemented
-    void add_headers() {}
+    /// @param headers header names and values
+    void add_headers(const StringMap& headers) {
+        for (const auto& [name, value] : headers) {
+            _headers.insert_or_assign(name, value);
+        }
+    }
 
     /// @brief Use Basic authentication.
-    /// @param user user name
-    /// @param pass password
-    void set_auth_basic(const std::string& user, const std::string& pass) {
-        _headers.insert({http::field::authorization, basic_auth_header(user, pass)});
+    /// @param username user name
+    /// @param password password
+    void set_auth_basic(const std::string& username, const std::string& password) {
+        _headers.insert_or_assign("Authorization", basic_authorization(username, password));
     }
 
     /// @brief Use OAuth 2 Bearer authentication, with a JWT signed with a private key.
-    /// @param auth_data `token_url`, `key_pem_path`, `client_id`, `client_secret`, `iss`, `aud`, `sub`, and optionally `org`
-    void set_auth_bearer(const std::unordered_map<std::string, std::string>& auth_data) {
-        const std::set<std::string> mandatory_keys = {
-            "token_url", "aud", "client_id", "client_secret",
-            "key_pem_path", "iss", "sub"};
-        std::set<std::string> missing_keys;
-        std::copy_if(mandatory_keys.begin(), mandatory_keys.end(),
-                     std::inserter(missing_keys, missing_keys.end()),
-                     [&](const std::string& key) { return auth_data.find(key) == auth_data.end(); });
+    /// @param auth_data `token_url`, `key_pem_path`, `client_id`, `client_secret`, `iss`, `aud`, `sub` (and `org`)
+    void set_auth_bearer(const StringMap& auth_data) {
+        std::vector<std::string> missing_keys;
+        for (const auto& key : AUTH_DATA_KEYS) {
+            const auto item = auth_data.find(key);
+            if (item == auth_data.end() || item->second.empty()) {
+                missing_keys.push_back(key);
+            }
+        }
         if (!missing_keys.empty()) {
             throw std::invalid_argument("Missing keys in auth data: " + boost::algorithm::join(missing_keys, ", "));
         }
@@ -104,272 +302,110 @@ class Rest {
     }
 
     /// @brief Generate a bearer token, and use it for all subsequent requests.
+    ///
     /// A new token is generated for each execution of the sample.
     /// In real code, the token should be reused until it expires.
-    /// @param scope OAuth scope of the token, or empty
-    void set_default_scope(const std::string& scope) {
-        _headers.insert({http::field::authorization, get_bearer_token(scope)});
+    ///
+    /// @param scope OAuth scope of the token, or none
+    void set_default_scope(const std::optional<std::string>& scope = std::nullopt) {
+        _headers.insert_or_assign("Authorization", bearer_authorization(scope));
     }
 
     /// @brief Generate a bearer token, with the JWT Bearer grant.
-    /// @param scope OAuth scope of the token, or empty
+    /// @param scope OAuth scope of the token, or none
     /// @return value of the Authorization header: `Bearer <token>`
-    std::string get_bearer_token(const std::string& scope) {
-        std::string private_key_pem = read_file(_auth_data.at("key_pem_path"));
-
-        auto seconds_since_epoch = std::time(nullptr);
-
-        json::object jwt_payload = {
-            {"iss", _auth_data.at("iss")},
-            {"sub", _auth_data.at("sub")},
-            {"aud", _auth_data.at("aud")},
-            {"iat", seconds_since_epoch - JWT_CLIENT_SERVER_OFFSET_SEC},
-            {"exp", seconds_since_epoch + JWT_VALIDITY_SEC},
-            {"jti", uuid_random()}};
-
-        if (_auth_data.find("org") != _auth_data.end()) {
-            jwt_payload.insert_or_assign("org", _auth_data.at("org"));
+    std::string bearer_authorization(const std::optional<std::string>& scope = std::nullopt) const {
+        if (_auth_data.empty()) {
+            throw std::runtime_error("Auth data not set");
         }
-
+        const std::string private_key_pem = read_file(_auth_data.at("key_pem_path"));
+        const auto now = std::time(nullptr);
+        json::object jwt_payload = {
+            {"iss", _auth_data.at("iss")},                // issuer
+            {"sub", _auth_data.at("sub")},                // subject
+            {"aud", _auth_data.at("aud")},                // audience
+            {"iat", now - JWT_CLIENT_SERVER_OFFSET_SEC},  // issued at
+            {"nbf", now - JWT_CLIENT_SERVER_OFFSET_SEC},  // not before
+            {"exp", now + JWT_VALIDITY_SEC},              // expiration
+            {"jti", random_uuid()},                       // unique identifier
+        };
+        if (const auto org = _auth_data.find("org"); org != _auth_data.end() && !org->second.empty()) {
+            jwt_payload["org"] = org->second;
+        }
         json::object token_parameters = {
             {"client_id", _auth_data.at("client_id")},
-            {"grant_type", IETF_GRANT_JWT},
-            {"assertion", jwt_encode(jwt_payload, private_key_pem, "RS256", json::object{{"typ", "JWT"}})}};
-        if (!scope.empty()) {
-            token_parameters.insert_or_assign("scope", scope);
+            {"grant_type", GRANT_TYPE_JWT},
+            {"assertion", jwt_encode(jwt_payload, private_key_pem)},
+        };
+        if (scope) {
+            token_parameters["scope"] = *scope;
         }
-
-        Rest oauth_api(_auth_data.at("token_url"));
-        oauth_api.set_verify(_verify);
-        oauth_api.set_auth_basic(_auth_data.at("client_id"), _auth_data.at("client_secret"));
-        json::object response = oauth_api.call(http::verb::post, "", token_parameters, BodyType::WWW).as_object();
-        return "Bearer " + static_cast<std::string>(response.at("access_token").as_string());
+        const HttpResponse response =
+            send(http::verb::post, _auth_data.at("token_url"),
+                 {
+                     {"Accept", MIME_JSON},
+                     {"Content-Type", MIME_FORM},
+                     {"Authorization", basic_authorization(_auth_data.at("client_id"), _auth_data.at("client_secret"))},
+                 },
+                 url_encode(token_parameters), {}, _verify);
+        const json::value token_data = json::parse(response.body());
+        const json::value* const access_token = token_data.as_object().if_contains("access_token");
+        if (access_token == nullptr || !access_token->is_string() || access_token->as_string().empty()) {
+            throw std::runtime_error("No access_token in token response");
+        }
+        return "Bearer " + std::string(access_token->as_string());
     }
 
     /// @brief Call the API: send a request, and get the response data.
     /// @param method HTTP method
     /// @param endpoint path of the endpoint, relative to the base URL
-    /// @param body request data
-    /// @param body_type format of the request data
-    /// @param query query parameters
-    /// @return response data, or an empty object if no JSON response is expected or the response is empty
-    json::value call(
-        const http::verb method,
-        const std::string& endpoint = "",
-        const json::value& body = empty_value,
-        BodyType body_type = BodyType::NONE,
-        const json::object& query = empty_value  //
-    ) {
-        const std::string url = endpoint.empty() ? _base_url : _base_url + "/" + endpoint;
-        LOGGER(debug) << "HTTP " << method << " " << url;
-        const auto base_uri = boost::urls::parse_uri(_base_url).value();
-        std::string port = base_uri.port();
-        if (port.empty()) {
-            if (base_uri.scheme() == "https")
-                port = "443";
-            else
-                throw std::runtime_error("Port not specified in URL");
+    /// @param body request data, sent in JSON, or none (null)
+    /// @param query query parameters, or none (empty)
+    /// @return response data, or none (null) if the response is empty
+    json::value call(const http::verb method, const std::string& endpoint, const json::value& body = nullptr,
+                     const json::object& query = {}) const {
+        StringMap headers = _headers;
+        // `insert` keeps the headers already set
+        headers.insert({"Accept", MIME_JSON});
+        if (!body.is_null()) {
+            headers.insert({"Content-Type", MIME_JSON});
         }
-        std::string endpoint_full_path = base_uri.path();
-        if (!endpoint.empty())
-            endpoint_full_path += "/" + endpoint;
-        if (!query.empty()) {
-            endpoint_full_path += "?" + build_query(query);
-        }
-        http::request<http::string_body> request{method, endpoint_full_path, HTTP_1_1};
-        request.set(http::field::host, base_uri.host());
-        request.set(http::field::user_agent, BOOST_BEAST_VERSION_STRING);
-        switch (body_type) {
-            case BodyType::NONE:
-                break;
-            case BodyType::JSON: {
-                request.set(http::field::content_type, MIME_JSON);
-                request.body() = json::serialize(body);
-                request.prepare_payload();
-                break;
-            }
-            case BodyType::WWW:
-                request.set(http::field::content_type, MIME_WWW);
-                request.body() = build_query(body.as_object());
-                request.prepare_payload();
-                break;
-        }
-        bool result_json = false;
-        switch (method) {
-            case http::verb::post:
-            case http::verb::get:
-                request.set(http::field::accept, MIME_JSON);
-                result_json = true;
-                break;
-            default:
-                break;
-        }
-        for (const auto& [key, value] : _headers) {
-            request.set(key, value);
-        }
-        if (!request.body().empty()) {
-            log_dump("Request body", request.body());
-        }
-        boost::asio::io_context io_svc;
-        ssl::context ssl_context(ssl::context::tls_client);
-        ssl_context.set_options(ssl::context::default_workarounds);
-        if (_verify) {
-            // trusted CA certificates: env var SSL_CERT_FILE / SSL_CERT_DIR, or OpenSSL default location
-            ssl_context.set_default_verify_paths();
-            // OpenSSL built by conan has no CA certificates: add the ones of the system
-            for (const char* ca_bundle : SYSTEM_CA_BUNDLES) {
-                if (std::filesystem::exists(ca_bundle)) {
-                    ssl_context.load_verify_file(ca_bundle);
-                    break;
-                }
-            }
-            ssl_context.set_verify_mode(ssl::verify_peer);
-            ssl_context.set_verify_callback(ssl::host_name_verification(base_uri.host()));
-        } else {
-            ssl_context.set_verify_mode(ssl::verify_none);
-        }
-        ssl::stream<boost::asio::ip::tcp::socket> sock_stream = {io_svc, ssl_context};
-        // Set SNI Hostname (many hosts need this to handshake successfully)
-        if (!SSL_set_tlsext_host_name(sock_stream.native_handle(), base_uri.host().c_str())) {
-            boost::system::error_code ec{static_cast<int>(::ERR_get_error()), boost::asio::error::get_ssl_category()};
-            throw boost::system::system_error{ec};
-        }
-        boost::asio::ip::tcp::resolver resolver(io_svc);
-        auto it = resolver.resolve(base_uri.host(), port);
-        connect(sock_stream.lowest_layer(), it);
-        sock_stream.handshake(ssl::stream_base::handshake_type::client);
-        http::write(sock_stream, request);
-
-        http::response<http::string_body> response;
-        boost::beast::flat_buffer buffer;
-        http::read(sock_stream, buffer, response);
-        boost::system::error_code ec;
-        sock_stream.shutdown(ec);
-        if (ec == boost::asio::error::eof || ec == ssl::error::stream_truncated) {
-            ec.assign(0, ec.category());
-        }
-        if (ec)
-            throw boost::system::system_error{ec};
-        // check HTTP status is success
-        if (response.result_int() >= 300) {
-            throw std::runtime_error("HTTP " + std::to_string(response.result_int()) + " for " + std::string(http::to_string(method)) + " " + url + ": " + response.body());
-        }
-        if (!response.body().empty()) {
-            log_dump("Response body", response.body());
-        }
-        if (result_json && !response.body().empty()) {
-            return json::parse(response.body());
-        }
-        return empty_value;
+        const HttpResponse response = send(method, _base_url + "/" + endpoint, headers,
+                                           body.is_null() ? "" : json::serialize(body), query, _verify);
+        return response.body().empty() ? json::value() : json::parse(response.body());
     }
+
     /// @brief Create a resource (HTTP POST).
     /// @param endpoint path of the endpoint, relative to the base URL
-    /// @param body request data, sent in JSON
-    /// @param query query parameters
-    /// @return response data
-    json::value create(std::string endpoint, json::value body, json::object query = empty_value) {
-        return call(http::verb::post, endpoint, body, BodyType::JSON, query);
+    /// @param data request data, sent in JSON
+    /// @param query query parameters, or none (empty)
+    /// @return response data, or none (null) if the response is empty
+    json::value create(const std::string& endpoint, const json::value& data, const json::object& query = {}) const {
+        return call(http::verb::post, endpoint, data, query);
     }
+
     /// @brief Read a resource (HTTP GET).
     /// @param endpoint path of the endpoint, relative to the base URL
-    /// @param query query parameters
-    /// @return response data
-    json::value read(std::string endpoint, json::object query = empty_value) {
-        return call(http::verb::get, endpoint, empty_value, BodyType::NONE, query);
+    /// @param query query parameters, or none (empty)
+    /// @return response data, or none (null) if the response is empty
+    json::value read(const std::string& endpoint, const json::object& query = {}) const {
+        return call(http::verb::get, endpoint, nullptr, query);
     }
+
     /// @brief Update a resource (HTTP PUT).
     /// @param endpoint path of the endpoint, relative to the base URL
-    /// @param body request data, sent in JSON
-    /// @return response data
-    json::value update(std::string endpoint, json::value body) {
-        return call(http::verb::put, endpoint, body, BodyType::JSON);
-    }
+    /// @param data request data, sent in JSON
+    void update(const std::string& endpoint, const json::value& data) const { call(http::verb::put, endpoint, data); }
+
     /// @brief Delete a resource (HTTP DELETE).
     /// @param endpoint path of the endpoint, relative to the base URL
-    void delete_(std::string endpoint) {
-        call(http::verb::delete_, endpoint);
-    }
-    /// @brief Create the value of an HTTP Basic Authorization header.
-    /// @param username user name
-    /// @param password password
-    /// @return header value: `Basic <base64>`
-    static inline std::string basic_auth_header(const std::string& username, const std::string& password) {
-        return "Basic " + base64_encode(username + ":" + password);
-    }
-    /// @brief Encode a string in base64url, without padding.
-    /// @param input string to encode
-    /// @return base64url string
-    static std::string base64url_encode(const std::string& input) {
-        std::string encoded = base64_encode(input);
-        // Replace characters to make it URL-safe and remove padding
-        std::replace(encoded.begin(), encoded.end(), '+', '-');
-        std::replace(encoded.begin(), encoded.end(), '/', '_');
-        encoded.erase(std::remove(encoded.begin(), encoded.end(), '='), encoded.end());
-        return encoded;
-    }
+    // `delete` is a keyword of C++
+    void delete_(const std::string& endpoint) const { call(http::verb::delete_, endpoint); }
 
-    /// @brief Sign data with a RSA private key, with SHA-256.
-    /// @param data data to sign
-    /// @param key_pem private key, in PEM format
-    /// @return signature, in base64url
-    static std::string sign_with_rsa(const std::string& data, const std::string& key_pem) {
-        BIO* bio = BIO_new_mem_buf(key_pem.data(), -1);
-        EVP_PKEY* pkey = PEM_read_bio_PrivateKey(bio, nullptr, nullptr, nullptr);
-        BIO_free(bio);
-        if (!pkey) {
-            throw std::runtime_error("Failed to load private key");
-        }
-        EVP_MD_CTX* md_ctx = EVP_MD_CTX_new();
-        EVP_PKEY_CTX* pkey_ctx;
-        EVP_DigestSignInit(md_ctx, &pkey_ctx, EVP_sha256(), nullptr, pkey);
-        EVP_DigestSignUpdate(md_ctx, data.c_str(), data.size());
-        size_t sig_len;
-        EVP_DigestSignFinal(md_ctx, nullptr, &sig_len);
-        std::string signature(sig_len, '\0');
-        EVP_DigestSignFinal(md_ctx, reinterpret_cast<unsigned char*>(&signature[0]), &sig_len);
-        EVP_MD_CTX_free(md_ctx);
-        EVP_PKEY_free(pkey);
-        return base64url_encode(signature);
-    }
-
-    /// @brief Create a signed JWT.
-    /// @param payload claims of the JWT
-    /// @param key_pem private key, in PEM format
-    /// @param alg signature algorithm: `RS256`
-    /// @param header additional header fields
-    /// @return JWT
-    static std::string jwt_encode(
-        const json::object& payload,
-        const std::string& key_pem,
-        const std::string& alg,
-        const json::object& header = {}) {
-        json::object full_header = header;
-        full_header.insert_or_assign("alg", alg);
-        std::string unsigned_token = base64url_encode(json::serialize(full_header)) + "." + base64url_encode(json::serialize(payload));
-        std::string signature = sign_with_rsa(unsigned_token, key_pem);
-        return unsigned_token + "." + signature;
-    }
-    /// @brief Read the content of a file.
-    /// @param file_path path of the file
-    /// @return content of the file
-    static std::string read_file(const std::string& file_path) {
-        std::ifstream file_stream(file_path);
-        if (!file_stream.is_open()) {
-            throw std::runtime_error("File not found: " + file_path);
-        }
-        return std::string((std::istreambuf_iterator<char>(file_stream)), std::istreambuf_iterator<char>());
-    }
-    /// @brief Build a URL query string.
-    /// @param query query parameters
-    /// @return query string, without `?`
-    static std::string build_query(const json::object& query) {
-        std::string query_string;
-        for (const auto& [key, val] : query) {
-            if (!query_string.empty()) query_string += '&';
-            query_string += boost::urls::encode(key, boost::urls::pchars) + '=' +
-                            boost::urls::encode(val.as_string(), boost::urls::pchars);
-        }
-        return query_string;
-    }
+private:
+    const std::string _base_url;
+    StringMap _auth_data;
+    bool _verify = true;
+    StringMap _headers;
 };
 }  // namespace utils

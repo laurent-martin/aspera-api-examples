@@ -1,48 +1,114 @@
+/// @file
+/// @brief Configuration of the samples: parameters, paths of the project, files to transfer, and logs.
 #pragma once
 
+#include <openssl/evp.h>
 #include <yaml-cpp/yaml.h>
 
 #include <boost/algorithm/string/case_conv.hpp>
 #include <boost/algorithm/string/classification.hpp>
-#include <boost/algorithm/string/join.hpp>
 #include <boost/algorithm/string/split.hpp>
-#include <boost/beast/core/detail/base64.hpp>
 #include <boost/json.hpp>
 #include <boost/log/core.hpp>
 #include <boost/log/expressions.hpp>
-#include <boost/log/sources/logger.hpp>
-#include <boost/log/support/date_time.hpp>
+#include <boost/log/sources/severity_logger.hpp>
 #include <boost/log/trivial.hpp>
-#include <boost/log/utility/setup/common_attributes.hpp>
 #include <boost/log/utility/setup/console.hpp>
 #include <boost/regex.hpp>
-#include <boost/uuid/uuid.hpp>
-#include <boost/uuid/uuid_generators.hpp>
+#include <boost/uuid/random_generator.hpp>
 #include <boost/uuid/uuid_io.hpp>
+#include <cstdlib>
+#include <exception>
 #include <filesystem>
-#include <fstream>
 #include <iomanip>
 #include <iostream>
-#include <magic_enum.hpp>
-#include <sstream>
+#include <map>
+#include <optional>
+#include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <vector>
 
-namespace json = boost::json;
-namespace base64 = boost::beast::detail::base64;
+/// @brief Log a message, e.g. `LOGGER(info) << "Uploading files";`
+#define LOGGER(level) BOOST_LOG_SEV(utils::logger, boost::log::trivial::level)
 
 namespace utils {
-inline constexpr const char* PATHS_FILE_REL = "config/paths.yaml";
-inline constexpr const char* DIR_TOP_VAR = "DIR_TOP";
-// logger
-inline boost::log::sources::severity_logger<boost::log::trivial::severity_level> global_logger;
-#define LOGGER(level) BOOST_LOG_SEV(utils::global_logger, boost::log::trivial::level)
-// secrets in logs, case-insensitive: value of JSON keys ending with one of those words, value of "key"/"value" pairs (headers in transfer spec v2) with a key containing one of those words, and JWT assertion in form parameters
+namespace json = boost::json;
+using LogLevel = boost::log::trivial::severity_level;
+
+// file with the paths of the project, relative to the main folder
+inline const std::string PATHS_FILE_REL = "config/paths.yaml";
+// environment variable with the main folder of the repository, optional
+inline const std::string DIR_TOP_VAR = "DIR_TOP";
+// values of `misc.level` in the configuration file
+inline const std::map<std::string, LogLevel> LOG_LEVELS = {
+    {"debug", LogLevel::debug},
+    {"info", LogLevel::info},
+    {"warning", LogLevel::warning},
+    {"error", LogLevel::error},
+};
+// end of the names of secrets, case-insensitive
+inline const std::string SECRET_NAMES =
+    "(?:assertion|authorization|api_?key|passphrase|password|private_key|secret|token)";
+// content of a JSON string, not empty, with escaped characters
+// `*+` does not keep the previous positions of the repetition: the memory used does not depend on the size of the text
+inline const std::string JSON_STRING = R"((?:[^"\\]|\\.)[^"\\]*+(?:\\.[^"\\]*+)*+)";
+// content of a JSON string that contains the name of a secret
+inline const std::string JSON_SECRET_NAME = R"((?=[^"]*)" + SECRET_NAMES + R"()[^"]*+)";
+// secrets in logs: each alternative keeps the text around the secret
 inline const boost::regex SECRETS_REGEX(
-    R"re(("[^"]*(?:assertion|authorization|password|private_key|secret|token)"\s*:\s*")[^"]+|("key"\s*:\s*"[^"]*(?:assertion|authorization|password|private_key|secret|token)[^"]*"\s*,\s*"value"\s*:\s*")[^"]+|(assertion=)[^&]+|("value"\s*:\s*")[^"]+("\s*,\s*"key"\s*:\s*"[^"]*(?:assertion|authorization|password|private_key|secret|token)[^"]*"))re",
+    // JSON: "password": "<secret>"
+    R"(("[^"]*)" + SECRET_NAMES + R"("\s*:\s*"))" + JSON_STRING +
+        // JSON, header in transfer spec V2: "key": "Authorization", "value": "<secret>"
+        R"(|("key"\s*:\s*")" + JSON_SECRET_NAME + R"("\s*,\s*"value"\s*:\s*"))" + JSON_STRING +
+        // same, in the other order
+        R"(|("value"\s*:\s*"))" + JSON_STRING + R"(("\s*,\s*"key"\s*:\s*")" + JSON_SECRET_NAME + R"("))" +
+        // form parameters: client_secret=<secret>&
+        "|(" + SECRET_NAMES + R"(=)[^&\s"]+)" +
+        // XML: <Secret><secret></Secret>
+        R"(|(<\w*)" + SECRET_NAMES + ">)[^<]+",
     boost::regex::perl | boost::regex::icase);
-// set from configuration file (misc.show_secrets)
+// logger of the samples
+inline boost::log::sources::severity_logger<LogLevel> logger;
+// set from the configuration file (misc.show_secrets)
 inline bool show_secrets = false;
+
+/// @brief Set up logs on the standard error output: level, and message.
+inline void init_log() {
+    boost::log::core::get()->remove_all_sinks();
+    boost::log::add_console_log(std::cerr)->set_formatter(
+        [](const boost::log::record_view& record, boost::log::formatting_ostream& stream) {
+            const auto level = record[boost::log::trivial::severity];
+            const std::string level_name = level ? boost::log::trivial::to_string(*level) : "";
+            stream << std::setw(8) << std::left << boost::algorithm::to_upper_copy(level_name) << " "
+                   << record[boost::log::expressions::smessage];
+        });
+}
+
+/// @brief Find the main folder of the repository.
+///
+/// It is the environment variable `DIR_TOP` if set,
+/// else the first folder containing `config/paths.yaml`, from the current folder up.
+///
+/// @return absolute path of the main folder
+inline std::filesystem::path find_top_folder() {
+    const char* const dir_top = std::getenv(DIR_TOP_VAR.c_str());
+    if (dir_top != nullptr && *dir_top != '\0') {
+        const auto top_folder = std::filesystem::absolute(dir_top).lexically_normal();
+        if (!std::filesystem::is_directory(top_folder)) {
+            throw std::runtime_error("Folder not found: " + top_folder.string());
+        }
+        return top_folder;
+    }
+    auto folder = std::filesystem::current_path();
+    while (!std::filesystem::is_regular_file(folder / PATHS_FILE_REL)) {
+        if (folder == folder.parent_path()) {
+            throw std::runtime_error("Main folder not found: run from inside the repository, or set " + DIR_TOP_VAR);
+        }
+        folder = folder.parent_path();
+    }
+    return folder;
+}
 
 /// @brief Hide secrets in text for logs, unless configured to show them.
 /// @param text text that may contain secrets
@@ -51,107 +117,110 @@ inline std::string mask_secrets(const std::string& text) {
     if (show_secrets) {
         return text;
     }
-    return boost::regex_replace(text, SECRETS_REGEX, "$1$2$3$4***$5");
+    return boost::regex_replace(text, SECRETS_REGEX, "$1$2$3$5$6***$4");
 }
 
-/// @brief Log a named value: JSON values are displayed in JSON, and secrets are hidden.
+/// @brief Log a named value: objects are displayed in JSON, and secrets are hidden.
 /// @param name name of the value
-/// @param value value to log: a string, or a JSON value
+/// @param value value to log: a string, or an object displayed in JSON
 /// @param level log level, debug by default
 template <typename T>
-inline void log_dump(const std::string& name, const T& value, const boost::log::trivial::severity_level level = boost::log::trivial::debug) {
-    std::ostringstream text;
-    text << value;
-    BOOST_LOG_SEV(global_logger, level) << name << ": " << mask_secrets(text.str());
+void log_dump(const std::string& name, const T& value, const LogLevel level = LogLevel::debug) {
+    // the message is evaluated only if the level is enabled
+    if constexpr (std::is_convertible_v<T, std::string>) {
+        BOOST_LOG_SEV(logger, level) << name << ": " << mask_secrets(value);
+    } else {
+        BOOST_LOG_SEV(logger, level) << name << ": " << mask_secrets(json::serialize(value));
+    }
 }
 
-/// @brief Configuration of the samples: parameters from the configuration file, files to transfer from the command line, and logging.
+/// @brief Encode text in base64.
+/// @param text text to encode
+/// @return base64 string
+inline std::string base64_encode(const std::string& text) {
+    std::string encoded(4 * ((text.size() + 2) / 3), '\0');
+    EVP_EncodeBlock(reinterpret_cast<unsigned char*>(encoded.data()),
+                    reinterpret_cast<const unsigned char*>(text.data()), static_cast<int>(text.size()));
+    return encoded;
+}
+
+/// @brief Create the value of an HTTP Basic Authorization header.
+/// @param username user name
+/// @param password password
+/// @return header value: `Basic <base64>`
+inline std::string basic_authorization(const std::string& username, const std::string& password) {
+    return "Basic " + base64_encode(username + ":" + password);
+}
+
+/// @brief Generate a random unique identifier.
+/// @return UUID
+inline std::string random_uuid() { return boost::uuids::to_string(boost::uuids::random_generator()()); }
+
+/// @brief Configuration of the samples.
+///
+/// It has the parameters of the configuration file, the files to transfer from the command line, and sets up logs.
 class Configuration {
-   public:
-    /// @brief Read the configuration file, and set up logging.
+public:
+    /// @brief Read the configuration file, and set up logs.
     /// @param argc number of command line arguments
     /// @param argv command line arguments: files to transfer
-    Configuration(
-        const int argc,
-        const char* const argv[])
-        : _init_log(init_log()),
-          _file_list(argv + 1, argv + argc),
-          _top_folder_path(find_top_folder()),
-          _log_folder_path(std::filesystem::temp_directory_path()),
-          _paths(load_yaml(_top_folder_path / PATHS_FILE_REL)),
-          _config(load_yaml(get_path("main_config"))) {
-        auto log_level = param_str({"misc", "level"});
-        auto opt_level = magic_enum::enum_cast<boost::log::trivial::severity_level>(log_level);
-        if (!opt_level.has_value()) {
-            throw std::invalid_argument("Invalid log level: " + log_level);
-        }
-        boost::log::core::get()->set_filter(boost::log::trivial::severity >= opt_level.value());
-        show_secrets = param_bool({"misc", "show_secrets"}, false);
+    Configuration(const int argc, const char* const argv[])
+        : _file_list(argv + 1, argv + argc), _log_folder(std::filesystem::temp_directory_path()) {
         if (_file_list.empty()) {
-            throw std::runtime_error("Missing arguments: files to transfer");
+            throw std::invalid_argument("Missing arguments: files to transfer");
         }
+        _top_folder = find_top_folder();
+        _paths = YAML::LoadFile((_top_folder / PATHS_FILE_REL).string());
+        _config = YAML::LoadFile(get_path("main_config").string());
+        const auto level_name = param("misc", "level", "info");
+        const auto level = LOG_LEVELS.find(level_name);
+        if (level == LOG_LEVELS.end()) {
+            throw std::invalid_argument("Invalid log level: " + level_name);
+        }
+        show_secrets = param<bool>("misc", "show_secrets", false);
+        boost::log::core::get()->set_filter(boost::log::trivial::severity >= level->second);
     }
 
-    /// @brief Stop logging.
-    ~Configuration() {
-        if (_init_log) {
-            boost::log::core::get()->remove_all_sinks();
-        }
-    }
+    /// @brief Get the folder where the transfer daemon writes its files.
+    /// @return path of the folder
+    const std::filesystem::path& log_folder() const { return _log_folder; }
 
-    /// @brief Get the folder for log files.
-    /// @return folder for log files
-    const std::filesystem::path& log_folder_path() const {
-        return _log_folder_path;
-    }
-
-    /// @brief Find a parameter in the configuration file.
-    /// @param keys section in the configuration file, and name of the parameter in the section
-    /// @return value of the parameter, not defined if not found
-    YAML::Node find_param(const std::vector<std::string>& keys) {
-        // Need to clone, else it will be modified in loop
-        YAML::Node currentNode = YAML::Clone(_config);
-        for (const auto& key : keys) {
-            const auto next_node = currentNode[key];
-            if (!next_node.IsDefined()) {
-                return next_node;
-            }
-            currentNode = next_node;
-        }
-        return currentNode;
-    }
+    /// @brief Get the files to transfer, from the command line arguments.
+    /// @return paths of the files
+    const std::vector<std::string>& file_list() const { return _file_list; }
 
     /// @brief Get a parameter from the configuration file.
-    /// @param keys section in the configuration file, and name of the parameter in the section
-    /// @return value of the parameter, that is mandatory
-    YAML::Node param(const std::vector<std::string>& keys) {
-        const YAML::Node node = find_param(keys);
-        if (!node.IsDefined()) {
-            throw std::runtime_error("Configuration parameter not found: " + boost::algorithm::join(keys, "."));
-        }
-        return node;
-    }
-
-    /// @brief Get a string parameter from the configuration file.
-    /// @param keys section in the configuration file, and name of the parameter in the section
-    /// @return value of the parameter, that is mandatory
-    std::string param_str(const std::vector<std::string>& keys) {
-        return param(keys).as<std::string>();
-    }
-    /// @brief Get a boolean parameter from the configuration file.
-    /// @param keys section in the configuration file, and name of the parameter in the section
-    /// @param default_value value if the parameter is not set
+    /// @tparam T type of the parameter: string by default
+    /// @param section section in the configuration file
+    /// @param name name of the parameter in the section
+    /// @param default_value value if the parameter is not set, else the parameter is mandatory
     /// @return value of the parameter
-    bool param_bool(const std::vector<std::string>& keys, bool default_value = false) {
-        const YAML::Node node = find_param(keys);
-        return node.IsDefined() ? node.as<bool>() : default_value;
+    // with `common_type_t`, T is never deduced from the default value
+    template <typename T = std::string>
+    T param(const std::string& section, const std::string& name,
+            const std::optional<std::common_type_t<T>>& default_value = std::nullopt) const {
+        const YAML::Node parameters = _config[section];
+        if (parameters && parameters.IsMap()) {
+            const YAML::Node value = parameters[name];
+            if (value && !value.IsNull()) {
+                return value.as<T>();
+            }
+        }
+        if (!default_value) {
+            throw std::runtime_error("Configuration parameter not found: " + section + "." + name);
+        }
+        return *default_value;
     }
 
     /// @brief Get the path of an item of the project, from the paths file.
     /// @param name name of the item in the paths file
     /// @return absolute path of the item, that must exist
-    std::filesystem::path get_path(const std::string& name) {
-        std::filesystem::path item_path = _top_folder_path / _paths[name].as<std::string>();
+    std::filesystem::path get_path(const std::string& name) const {
+        const YAML::Node relative_path = _paths[name];
+        if (!relative_path) {
+            throw std::runtime_error("Path not found in " + PATHS_FILE_REL + ": " + name);
+        }
+        const auto item_path = _top_folder / relative_path.as<std::string>();
         if (!std::filesystem::exists(item_path)) {
             throw std::runtime_error("File not found: " + item_path.string());
         }
@@ -159,106 +228,50 @@ class Configuration {
     }
 
     /// @brief Add the files to transfer, from the command line arguments, to the transfer spec.
-    /// @param transfer_spec transfer spec to modify
+    /// @param t_spec transfer spec to modify
     /// @param path path of the file list in the transfer spec: `paths` (V1) or `assets.paths` (V2)
-    /// @param add_destination if true, add the file name as destination
-    void add_sources(json::object& transfer_spec, const std::string& path, bool add_destination = false) const {
+    void add_sources(json::object& t_spec, const std::string& path) const {
         std::vector<std::string> keys;
-        boost::split(keys, path, boost::is_any_of("."), boost::token_compress_on);
-        json::object* current_node = &transfer_spec;
-
-        // Iterate through all keys except the last one
-        for (size_t i = 0; i < keys.size() - 1; ++i) {
-            const std::string& key = keys[i];
-            if (current_node->contains(key) && current_node->at(key).is_object()) {
-                current_node = &current_node->at(key).as_object();
-            } else {
-                throw std::runtime_error("Invalid path in transfer spec: " + path);
+        boost::algorithm::split(keys, path, boost::algorithm::is_any_of("."));
+        const std::string last = keys.back();
+        keys.pop_back();
+        json::object* node = &t_spec;
+        for (const auto& key : keys) {
+            json::value* const child = node->if_contains(key);
+            if (child == nullptr || !child->is_object()) {
+                throw std::invalid_argument("Invalid path in transfer spec: " + path);
             }
+            node = &child->as_object();
         }
-
-        // Access or create the final list at the last key
-        // json::array& paths = current_node->emplace(keys.back(), json::array{}).first->value().as_array();
-        json::array& paths = current_node->insert_or_assign(keys.back(), json::array{}).first->value().as_array();
-        // Add files to the paths array
-        for (const auto& f : _file_list) {
-            json::object source = {{"source", f}};
-            if (add_destination) {
-                source["destination"] = std::filesystem::path(f).filename().string();
-            }
-            paths.push_back(source);
+        json::array sources;
+        for (const auto& file : _file_list) {
+            sources.push_back(json::object{{"source", file}});
         }
+        (*node)[last] = sources;
     }
 
-   private:
-    // log initialization
-    const bool _init_log;
-    // list of files to transfer
+private:
     const std::vector<std::string> _file_list;
-    // project folder
-    const std::filesystem::path _top_folder_path;
-    const std::filesystem::path _log_folder_path;
-    // config file with paths
-    const YAML::Node _paths;
-    // config file with parameters (server addresses ...)
-    const YAML::Node _config;
-
-    /// @brief Load a YAML file.
-    /// @param path path of the YAML file
-    /// @return content of the file
-    YAML::Node load_yaml(const std::filesystem::path& path) {
-        return YAML::LoadFile(path.string());
-    }
-
-    /// @brief Set up logging to the console: level in uppercase, and message.
-    /// @return true
-    bool init_log() {
-        boost::log::add_common_attributes();
-        boost::log::core::get()->set_filter(boost::log::trivial::severity >= boost::log::trivial::info);
-        boost::log::add_console_log(std::clog)->set_formatter(
-            [](const boost::log::record_view& record, boost::log::formatting_ostream& stream) {
-                const auto severity = record[boost::log::trivial::severity];
-                const std::string level = severity ? boost::algorithm::to_upper_copy(std::string(boost::log::trivial::to_string(*severity))) : "";
-                stream << std::setw(8) << std::left << level << " " << record[boost::log::expressions::smessage];
-            });
-        return true;
-    }
-    /// @brief Find the main folder of the repository: from environment variable `DIR_TOP` if set,
-    /// else the first folder containing `config/paths.yaml`, from the current folder up.
-    /// @return absolute path of the main folder
-    static inline std::filesystem::path find_top_folder() {
-        const char* dir_top = std::getenv(DIR_TOP_VAR);
-        if (dir_top != nullptr && *dir_top != '\0') {
-            const std::filesystem::path top_path = std::filesystem::absolute(dir_top);
-            if (!std::filesystem::is_directory(top_path)) {
-                throw std::runtime_error("Folder not found: " + top_path.string());
-            }
-            return top_path;
-        }
-        for (std::filesystem::path folder = std::filesystem::current_path();; folder = folder.parent_path()) {
-            if (std::filesystem::is_regular_file(folder / PATHS_FILE_REL)) {
-                return folder;
-            }
-            if (folder == folder.parent_path()) {
-                throw std::runtime_error(std::string("Main folder not found: run from inside the repository, or set ") + DIR_TOP_VAR);
-            }
-        }
-    }
+    const std::filesystem::path _log_folder;
+    std::filesystem::path _top_folder;
+    YAML::Node _paths;
+    YAML::Node _config;
 };
 
-/// @brief Encode a string in base64.
-/// @param clear_string string to encode
-/// @return base64 string
-inline std::string base64_encode(const std::string& clear_string) {
-    std::string encoded_string;
-    encoded_string.resize(base64::encoded_size(clear_string.size()));
-    base64::encode(encoded_string.data(), clear_string.data(), clear_string.size());
-    return encoded_string;
-}
-
-/// @brief Generate a random UUID.
-/// @return UUID
-inline std::string uuid_random() {
-    return boost::uuids::to_string(boost::uuids::random_generator()());
+/// @brief Main function of the samples: run a sample, and log its error.
+/// @param argc number of command line arguments
+/// @param argv command line arguments: files to transfer
+/// @param sample function to run, with the configuration of the samples
+/// @return exit code: 0 on success, 1 on error
+inline int run_sample(const int argc, const char* const argv[], void (*sample)(const Configuration& config)) {
+    init_log();
+    try {
+        const Configuration config(argc, argv);
+        sample(config);
+        return 0;
+    } catch (const std::exception& e) {
+        LOGGER(error) << e.what();
+        return 1;
+    }
 }
 }  // namespace utils

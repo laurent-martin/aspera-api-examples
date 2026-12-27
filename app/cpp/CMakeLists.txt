@@ -1,20 +1,18 @@
 # Build samples
-# @param sdk_cpp_dir: Path to the SDK source directory
+# @param sdk_cpp_dir: Path to the gRPC stub code provided in the SDK, or empty to generate it
 # @param aspera_proto_file: Path to the Aspera Proto file
-# @param test_cases: List of test cases
+# @param samples: List of samples
 
 # cspell:ignore protoc absl libprotobuf protobuf
 cmake_minimum_required(VERSION 3.28)
 
-project(LaurentSamples LANGUAGES C CXX)
+project(AsperaSamples LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-find_package(Boost CONFIG REQUIRED json beast asio uuid)
+find_package(Boost CONFIG REQUIRED)
 message(STATUS "Using Boost ${Boost_VERSION}")
-find_package(magic_enum CONFIG REQUIRED)
-message(STATUS "Using magic_enum ${magic_enum_VERSION}")
 find_package(yaml-cpp CONFIG REQUIRED)
 message(STATUS "Using yaml-cpp ${yaml-cpp_VERSION}")
 # Homebrew provides a CMake package configuration for protobuf, Debian and Ubuntu do not.
@@ -34,10 +32,7 @@ message(STATUS "Using OpenSSL ${OpenSSL_VERSION}")
 set(gen_src_dir "${CMAKE_CURRENT_BINARY_DIR}/grpc_gen_src")
 file(MAKE_DIRECTORY "${gen_src_dir}")
 
-# Find *.pb.h files generated from proto file
-include_directories("${gen_src_dir}")
-
-include(${CMAKE_SOURCE_DIR}/BuildGrpc.cmake)
+include(BuildGrpc.cmake)
 
 # if variable sdk_cpp_dir is set, use the sources provided in the SDK source directory
 # otherwise, generate the sources
@@ -55,21 +50,37 @@ else()
   target_grpc_library(gen_out "${aspera_proto_file}" ${gen_src_dir})
 endif()
 
-# Create the client library
+# Library with the gRPC stub code
 add_library(aspera_client ${gen_out_sources})
-target_link_libraries(aspera_client protobuf::libprotobuf gRPC::grpc++)
+# *.pb.h files generated from proto file: SYSTEM hides the warnings of code that is not ours
+target_include_directories(aspera_client SYSTEM PUBLIC "${gen_src_dir}")
+target_link_libraries(aspera_client PUBLIC protobuf::libprotobuf gRPC::grpc++)
 
-include_directories("src")
+# Helper classes (header files only), and the libraries that they use
+add_library(utils INTERFACE)
+target_include_directories(utils INTERFACE src)
+target_compile_options(utils INTERFACE $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall -Wextra>)
+# the libraries of Conan are first: the folder of the system libraries (gRPC) may have other versions of Boost and OpenSSL
+target_link_libraries(utils INTERFACE
+  Boost::headers
+  Boost::filesystem
+  Boost::json
+  Boost::log
+  Boost::log_setup
+  Boost::process
+  Boost::regex
+  Boost::url
+  OpenSSL::SSL
+  OpenSSL::Crypto
+  yaml-cpp::yaml-cpp
+  aspera_client
+)
 
-foreach(_target ${test_cases})
-  add_executable(${_target} "${examples_dir}${_target}.cpp")
-  target_link_libraries(${_target}
-    aspera_client
-    ${yaml-cpp_LIBRARIES}
-    ${magic_enum_LIBRARIES}
-    OpenSSL::SSL
-    OpenSSL::Crypto
-    ${Boost_LIBRARIES}
-    )
+foreach(_sample ${samples})
+  add_executable(${_sample} "src/examples/${_sample}.cpp")
+  target_link_libraries(${_sample} PRIVATE utils)
 endforeach()
-# 
+
+# Unit tests of the helper classes
+add_executable(test_utils test/test_utils.cpp)
+target_link_libraries(test_utils PRIVATE utils)

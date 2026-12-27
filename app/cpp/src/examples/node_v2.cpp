@@ -1,32 +1,41 @@
+/// @file
+/// @brief HSTS with the Node API: upload files with a transfer spec V2.
+///
+/// The Transfer Daemon calls the Node API to get the authorization: the sample does not call it.
+
+#include <boost/json.hpp>
+
 #include "utils/configuration.hpp"
-#include "utils/rest.hpp"
 #include "utils/transfer_client.hpp"
 
-int main(const int argc, const char* const argv[]) {
-    utils::Configuration config(argc, argv);
+namespace json = boost::json;
+
+/// @brief Run the sample.
+/// @param config configuration of the samples
+void sample(const utils::Configuration& config) {
+    // the destructor stops the daemon
     utils::TransferClient transfer_client(config);
-    try {
-        const std::string node_api_url = config.param_str({"node", "url"});
-        const std::string header_authorization = utils::Rest::basic_auth_header(config.param_str({"node", "username"}), config.param_str({"node", "password"}));
-        json::object transfer_spec_v2 = {
-            {"title", "send using Node API and ts v2"},
-            {"session_initiation",
-             {{"node_api",
-               {{"url", node_api_url},
-                {"headers",
-                 json::array{
-                     {{"key", "Authorization"},
-                      {"value", header_authorization}}}}}}}},
-            {"direction", "send"},
-            {"assets",
-             {{"destination_root", config.param_str({"node", "folder_upload"})},
-              {"paths", json::array()}}}};
-        config.add_sources(transfer_spec_v2, "assets.paths");
-        LOGGER(info) << "Uploading files";
-        transfer_client.transfer_start_and_wait(transfer_spec_v2);
-        return 0;
-    } catch (const std::exception& e) {
-        LOGGER(error) << e.what();
-        return 1;
-    }
+
+    const json::object authorization_header = {
+        {"key", "Authorization"},
+        {"value", utils::basic_authorization(config.param("node", "username"), config.param("node", "password"))},
+    };
+    json::object t_spec = {
+        {"direction", "send"},
+        {"session_initiation",
+         {
+             {"node_api",
+              {
+                  {"url", config.param("node", "url")},
+                  {"headers", json::array{authorization_header}},
+              }},
+         }},
+        {"assets", json::object{{"destination_root", config.param("node", "folder_upload")}}},
+    };
+    config.add_sources(t_spec, "assets.paths");
+
+    LOGGER(info) << "Uploading files";
+    transfer_client.start_transfer_and_wait(t_spec);
 }
+
+int main(int argc, char* argv[]) { return utils::run_sample(argc, argv, sample); }
