@@ -38,12 +38,12 @@ make build test lint
 ## Run a sample manually
 
 To run a sample without `make`, for example in a debugger,
-first run it once with `make` (for example `make .tested/faspex5`):
+first run it once with `make` (for example `make .tested/minimal`):
 this downloads the SDK, installs the dependencies, and generates the gRPC stub code.
 Then, in this folder:
 
 ```bash
-dotnet run faspex5 /path/to/file
+dotnet run minimal /path/to/file
 ```
 
 The first argument is the name of the sample, the next ones are the files to transfer.
@@ -62,6 +62,7 @@ If the SDK is in another folder, add the path of the proto file: `-p:Proto_File=
 - stops the daemon: `TransferClient.ShutdownAsync`
 
 The sample `minimal` does not use `TransferClient`: read it first to see the calls of the Transfer Daemon API.
+The sample `server_resume` also calls this API itself, to stop and resume a transfer.
 
 Methods have the same names as in the other languages, in the case of C#, with the suffix `Async` for asynchronous methods.
 

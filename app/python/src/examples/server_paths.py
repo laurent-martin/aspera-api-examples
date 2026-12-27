@@ -4,6 +4,7 @@ HSTS: upload files with SSH credentials, and control the folders and the names a
 """
 
 import logging as log
+import os
 from urllib.parse import urlparse
 
 from utils.configuration import Configuration
@@ -44,8 +45,8 @@ try:
     log.info('Uploading files with new names')
     t_spec['destination_root'] = upload_folder
     del t_spec['create_dir']
-    for index, path in enumerate(t_spec['paths']):
-        path['destination'] = f'sub_folder/new_name_{index}'
+    for path in t_spec['paths']:
+        path['destination'] = f'sub_folder/new_{os.path.basename(path["source"])}'
     transfer_client.start_transfer_and_wait(t_spec)
 finally:
     transfer_client.shutdown()

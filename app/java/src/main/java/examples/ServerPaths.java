@@ -1,9 +1,9 @@
 package examples;
 
+import java.io.File;
 import java.io.IOException;
 import java.net.URI;
 import java.util.logging.Logger;
-import org.json.JSONArray;
 import org.json.JSONObject;
 import utils.Configuration;
 import utils.TransferClient;
@@ -59,9 +59,9 @@ public final class ServerPaths {
             LOGGER.info("Uploading files with new names");
             tSpec.put("destination_root", uploadFolder);
             tSpec.remove("create_dir");
-            JSONArray paths = tSpec.getJSONArray("paths");
-            for (int index = 0; index < paths.length(); index++) {
-                paths.getJSONObject(index).put("destination", "sub_folder/new_name_" + index);
+            for (Object item : tSpec.getJSONArray("paths")) {
+                JSONObject path = (JSONObject) item;
+                path.put("destination", "sub_folder/new_" + new File(path.getString("source")).getName());
             }
             transferClient.startTransferAndWait(tSpec);
         }

@@ -54,9 +54,9 @@ internal static class ServerPaths
             Log.Info("Uploading files with new names");
             tSpec["destination_root"] = uploadFolder;
             tSpec.Remove("create_dir");
-            foreach (var (index, path) in tSpec["paths"]!.AsArray().Index())
+            foreach (var path in tSpec["paths"]!.AsArray())
             {
-                path!["destination"] = $"sub_folder/new_name_{index}";
+                path!["destination"] = $"sub_folder/new_{Path.GetFileName((string)path["source"]!)}";
             }
             await transferClient.StartTransferAndWaitAsync(tSpec);
         }

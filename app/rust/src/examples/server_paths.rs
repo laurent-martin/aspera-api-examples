@@ -4,6 +4,7 @@ use anyhow::{Context, Result, bail};
 use samples::utils::configuration::Configuration;
 use samples::utils::transfer_client::TransferClient;
 use serde_json::json;
+use std::path::Path;
 use url::Url;
 
 /// port of SSH on an HSTS, if not specified in the URL
@@ -56,8 +57,12 @@ async fn run(config: &Configuration, transfer_client: &mut TransferClient<'_>) -
     let fields = t_spec.as_object_mut().context("The transfer spec is not an object")?;
     fields.shift_remove("create_dir");
     let paths = t_spec["paths"].as_array_mut().context("No paths in transfer spec")?;
-    for (index, path) in paths.iter_mut().enumerate() {
-        path["destination"] = json!(format!("sub_folder/new_name_{index}"));
+    for path in paths {
+        let source = path["source"].as_str().context("No source in path")?;
+        let file_name = Path::new(source)
+            .file_name()
+            .with_context(|| format!("Invalid path: {source}"))?;
+        path["destination"] = json!(format!("sub_folder/new_{}", file_name.display()));
     }
     transfer_client.start_transfer_and_wait(&t_spec).await
 }

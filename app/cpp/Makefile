@@ -1,5 +1,5 @@
 DIR_TOP=$(realpath ../..)/
-TEST_CASES=minimal server server_v2 server_download server_paths node node_v2 shares shares_download faspex5 faspex5_remote aoc aoc_files
+TEST_CASES=minimal server server_v2 server_download server_resume server_paths node node_v2 shares shares_download faspex5 faspex5_download faspex5_remote aoc aoc_files
 include $(DIR_TOP)common.mak
 # location of sample code
 SRC=src/
@@ -42,7 +42,7 @@ lint:: $(CLANG_FORMAT_FLAG)
 format:: $(CLANG_FORMAT_FLAG)
 	$(CLANG_FORMAT) -i $(CPP_FILES)
 # install the libraries, and generate the build files
-$(CPP_BUILD_DIR)Makefile: CMakeLists.txt BuildGrpc.cmake conanfile.txt $(CONAN_PROFILE) $(SDK_FILE_PROTO)
+$(CPP_BUILD_DIR)Makefile: Makefile CMakeLists.txt BuildGrpc.cmake conanfile.txt $(CONAN_PROFILE) $(SDK_FILE_PROTO)
 	conan install . \
 	  --output-folder=. \
 	  --build=missing \

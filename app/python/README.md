@@ -33,13 +33,13 @@ make build test lint
 ## Run a sample manually
 
 To run a sample without `make`, for example in a debugger,
-first run it once with `make` (for example `make .tested/faspex5`):
+first run it once with `make` (for example `make .tested/minimal`):
 this downloads the SDK, installs the dependencies, and generates the gRPC stub code.
 Then, in this folder:
 
 ```bash
 source .venv/bin/activate
-PYTHONPATH=.venv/grpc_aspera:src python src/examples/faspex5.py /path/to/file
+PYTHONPATH=.venv/grpc_aspera:src python src/examples/minimal.py /path/to/file
 ```
 
 Arguments are the files to transfer.

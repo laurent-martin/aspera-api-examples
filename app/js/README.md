@@ -33,12 +33,12 @@ make build test lint
 ## Run a sample manually
 
 To run a sample without `make`, for example in a debugger,
-first run it once with `make` (for example `make .tested/faspex5`):
+first run it once with `make` (for example `make .tested/minimal`):
 this downloads the SDK, and installs the dependencies.
 Then, in this folder:
 
 ```bash
-node src/examples/faspex5.js /path/to/file
+node src/examples/minimal.js /path/to/file
 ```
 
 Arguments are the files to transfer.
@@ -50,4 +50,5 @@ The sample `server_cmd` executes file operations with `ascmd` ([`src/utils/serve
 first on this computer (version 1 of its protocol), then on the server (version 2):
 
 - `ascmd` must be in the `PATH` of this computer
-- section `local` of the configuration file: `file` is an existing file, and `folder` is a folder where files are created and deleted
+- section `local` of the configuration file: `file` is an existing file,
+  and `folder` is a folder where files are created and deleted

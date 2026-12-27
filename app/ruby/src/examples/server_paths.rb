@@ -42,8 +42,8 @@ begin
   Utils.log.info('Uploading files with new names')
   t_spec['destination_root'] = upload_folder
   t_spec.delete('create_dir')
-  t_spec['paths'].each_with_index do |path, index|
-    path['destination'] = "sub_folder/new_name_#{index}"
+  t_spec['paths'].each do |path|
+    path['destination'] = "sub_folder/new_#{File.basename(path['source'])}"
   end
   transfer_client.start_transfer_and_wait(t_spec)
 ensure

@@ -49,6 +49,9 @@ path = "src/examples/server_v2.rs"
 name = "server_download"
 path = "src/examples/server_download.rs"
 [[bin]]
+name = "server_resume"
+path = "src/examples/server_resume.rs"
+[[bin]]
 name = "server_paths"
 path = "src/examples/server_paths.rs"
 [[bin]]
@@ -66,6 +69,9 @@ path = "src/examples/shares_download.rs"
 [[bin]]
 name = "faspex5"
 path = "src/examples/faspex5.rs"
+[[bin]]
+name = "faspex5_download"
+path = "src/examples/faspex5_download.rs"
 [[bin]]
 name = "faspex5_remote"
 path = "src/examples/faspex5_remote.rs"

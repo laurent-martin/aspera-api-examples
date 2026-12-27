@@ -59,17 +59,17 @@ make build test lint
 ## Run a sample manually
 
 To run a sample without `make`, for example in a debugger,
-first run it once with `make` (for example `make .tested/Faspex5`):
+first run it once with `make` (for example `make .tested/Minimal`):
 this downloads the SDK, installs the dependencies, and generates the gRPC stub code.
 Then, in this folder:
 
 ```bash
-java -cp build/libs/java_samples-0.1-all.jar examples.Faspex5 /path/to/file
+java -cp build/libs/java_samples-0.1-all.jar examples.Minimal /path/to/file
 ```
 
 Arguments are the files to transfer.
 To upload test data without a file, use `faux:///<NAME>?<SIZE>`, for example `'faux:///10m?10m'`:
-`ascp` generates the data (not for the samples `ServerPersistent`, `ServerStream` and `SharesDownload`).
+`ascp` generates the data (not for the samples `ServerPersistent` and `ServerStream`).
 The main folder of the repository is found from the current folder: to use another one, set the environment variable `DIR_TOP`.
 
 ## Samples only in Java

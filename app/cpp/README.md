@@ -23,7 +23,8 @@ linux$ pip install conan
 
 `make` installs the other libraries with `conan` in `.conan2`,
 and generates the gRPC stub code from `transferd.proto` with `protoc`.
-`conan` builds the libraries from source if it does not find them for your compiler: this can take several minutes the first time.
+`conan` builds the libraries from source if it does not find them for your compiler:
+this can take several minutes the first time.
 
 To use the stub code provided in the SDK instead, comment out the line `CPP_GRPC_SDK_DIR=` in the [`Makefile`](Makefile).
 
@@ -47,13 +48,13 @@ make build test lint
 ## Run a sample manually
 
 To run a sample without `make`, for example in a debugger,
-first run it once with `make` (for example `make .tested/faspex5`):
+first run it once with `make` (for example `make .tested/minimal`):
 this downloads the SDK, installs the dependencies, and generates the gRPC stub code.
 Then, in this folder:
 
 ```bash
-cmake --build build --target faspex5
-build/faspex5 /path/to/file
+cmake --build build --target minimal
+build/minimal /path/to/file
 ```
 
 `cmake --build` rebuilds the sample after a change of the source code.
@@ -81,7 +82,8 @@ The sample `minimal` does not use `TransferClient`: read it first to see the cal
 ## Libraries
 
 OpenSSL and gRPC are the libraries of the system.
-The libraries of `conanfile.txt` (Boost and yaml-cpp) are used only by the samples: they are not required to use the Transfer Daemon SDK.
+The libraries of `conanfile.txt` (Boost and yaml-cpp) are used only by the samples:
+they are not required to use the Transfer Daemon SDK.
 Only the compiled Boost libraries used by the samples are built: see `[options]` in `conanfile.txt`.
 To use another compiled Boost library, remove its `without_` option.
 

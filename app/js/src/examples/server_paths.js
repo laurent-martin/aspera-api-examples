@@ -2,6 +2,8 @@
 /**
  * HSTS: upload files with SSH credentials, and control the folders and the names at destination.
  */
+import path from 'node:path';
+
 import { Configuration, logger } from '../utils/configuration.js';
 import { TransferClient } from '../utils/transfer_client.js';
 
@@ -41,8 +43,8 @@ try {
     logger.info('Uploading files with new names');
     tSpec.destination_root = uploadFolder;
     delete tSpec.create_dir;
-    for (const [index, path] of tSpec.paths.entries()) {
-        path.destination = `sub_folder/new_name_${index}`;
+    for (const file of tSpec.paths) {
+        file.destination = `sub_folder/new_${path.basename(file.source)}`;
     }
     await transferClient.startTransferAndWait(tSpec);
 } finally {

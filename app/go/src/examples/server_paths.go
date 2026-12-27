@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/url"
 	"os"
+	"path/filepath"
 
 	"aspera_examples/src/utils"
 )
@@ -71,10 +72,10 @@ func run() error {
 	tSpec["destination_root"] = uploadFolder
 	delete(tSpec, "create_dir")
 	paths := []map[string]string{}
-	for index, file := range os.Args[1:] {
+	for _, file := range os.Args[1:] {
 		paths = append(paths, map[string]string{
 			"source":      file,
-			"destination": fmt.Sprintf("sub_folder/new_name_%d", index),
+			"destination": "sub_folder/new_" + filepath.Base(file),
 		})
 	}
 	tSpec["paths"] = paths

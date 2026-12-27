@@ -33,12 +33,12 @@ make build test lint
 ## Run a sample manually
 
 To run a sample without `make`, for example in a debugger,
-first run it once with `make` (for example `make .tested/faspex5`):
+first run it once with `make` (for example `make .tested/minimal`):
 this downloads the SDK, installs the dependencies, and generates the gRPC stub code.
 Then, in this folder:
 
 ```bash
-bundle exec ruby src/examples/faspex5.rb /path/to/file
+bundle exec ruby src/examples/minimal.rb /path/to/file
 ```
 
 Arguments are the files to transfer.

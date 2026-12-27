@@ -3,6 +3,7 @@
 
 #include <boost/json.hpp>
 #include <boost/url/url.hpp>
+#include <filesystem>
 #include <stdexcept>
 #include <string>
 
@@ -49,9 +50,9 @@ void sample(const utils::Configuration& config) {
     LOGGER(info) << "Uploading files with new names";
     t_spec["destination_root"] = upload_folder;
     t_spec.stable_erase("create_dir");
-    int index = 0;
     for (auto& path : t_spec.at("paths").as_array()) {
-        path.as_object()["destination"] = "sub_folder/new_name_" + std::to_string(index++);
+        const std::filesystem::path source = json::value_to<std::string>(path.at("source"));
+        path.as_object()["destination"] = "sub_folder/new_" + source.filename().string();
     }
     transfer_client.start_transfer_and_wait(t_spec);
 }
