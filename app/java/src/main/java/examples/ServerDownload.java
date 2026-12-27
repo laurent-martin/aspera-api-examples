@@ -44,7 +44,7 @@ public final class ServerDownload {
                     .put("ssh_port", serverUrl.getPort() == -1 ? SSH_DEFAULT_PORT : serverUrl.getPort())
                     .put("remote_user", config.param("server", "username"))
                     .put("remote_password", config.param("server", "password"))
-                    // folder on this computer
+                    // folder on this computer: use an absolute path, a relative one starts from the current folder of `transferd`
                     .put("destination_root", config.getLogFolder().toString())
                     .put("paths", new JSONArray()
                             .put(new JSONObject()

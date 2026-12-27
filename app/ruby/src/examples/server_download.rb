@@ -27,7 +27,7 @@ begin
     'ssh_port' => server_url.port || SSH_DEFAULT_PORT,
     'remote_user' => config.param('server', 'username'),
     'remote_password' => config.param('server', 'password'),
-    # folder on this computer
+    # folder on this computer: use an absolute path, a relative one starts from the current folder of `transferd`
     'destination_root' => config.log_folder,
     'paths' => [{ 'source' => config.param('server', 'file_download') }]
   }

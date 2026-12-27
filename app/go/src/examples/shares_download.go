@@ -54,7 +54,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	// folder on this computer
+	// folder on this computer: use an absolute path, a relative one starts from the current folder of `transferd`
 	tSpec["destination_root"] = config.LogFolder
 	tSpec["paths"] = paths
 

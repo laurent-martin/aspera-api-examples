@@ -11,9 +11,9 @@ SYS_DIR_TMP=$(patsubst %/,%,$(or $(TMPDIR),/tmp))/
 GBL_DIR_TMP=$(DIR_TOP)$(shell sed -n -e 's/^temp: //p' $(GBL_FILE_PATHS))/
 # user's config file path
 GBL_FILE_CONFIG=$(DIR_TOP)$(shell sed -n -e 's/^main_config: //p' $(GBL_FILE_PATHS))
-# location of extracted transfer SDK
+# location of extracted Transfer Daemon SDK
 SDK_DIR_RUNTIME=$(DIR_TOP)$(shell sed -n -e 's/^sdk_dir: //p' $(GBL_FILE_PATHS))/
-# folder with architecture independent files from the transfer SDK
+# folder with architecture independent files from the Transfer Daemon SDK
 SDK_DIR_EXAMPLES=$(DIR_TOP)$(shell sed -n -e 's/^sdk_samples: //p' < $(GBL_FILE_PATHS))/
 # name of the current platform (os-cpu)
 PLATFORM=$(shell sed -n -e 's/^ *platform: //p' $(GBL_FILE_CONFIG) 2> /dev/null)
@@ -80,7 +80,7 @@ $(GBL_FILE_SAMPLE): $(GBL_DIR_TMP).exists
 	date > $(GBL_FILE_SAMPLE)
 	# dd if=/dev/zero of=$(GBL_FILE_SAMPLE) bs=1k count=3
 # config file info https://developer.ibm.com/apis/catalog/aspera--aspera-transfer-sdk/Configuration%20File
-# download and extract transfer SDK
+# download and extract Transfer Daemon SDK
 $(SDK_FILES_REQUIRED): $(GBL_DIR_TMP).exists
 	echo $(SDK_FILES_REQUIRED)
 	rm -fr $(SDK_DIR_RUNTIME)

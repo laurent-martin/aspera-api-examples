@@ -37,7 +37,7 @@ internal static class ServerDownload
                 ["ssh_port"] = serverUrl.Port != -1 ? serverUrl.Port : SshDefaultPort,
                 ["remote_user"] = config.Param("server", "username"),
                 ["remote_password"] = config.Param("server", "password"),
-                // folder on this computer
+                // folder on this computer: use an absolute path, a relative one starts from the current folder of `transferd`
                 ["destination_root"] = config.LogFolder,
                 ["paths"] = new JsonArray(new JsonObject { ["source"] = config.Param("server", "file_download") }),
             };

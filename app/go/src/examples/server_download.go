@@ -51,7 +51,7 @@ func run() error {
 		"ssh_port":        sshPort,
 		"remote_user":     server["username"],
 		"remote_password": server["password"],
-		// folder on this computer
+		// folder on this computer: use an absolute path, a relative one starts from the current folder of `transferd`
 		"destination_root": config.LogFolder,
 		"paths":            []map[string]string{{"source": server["file_download"]}},
 	}

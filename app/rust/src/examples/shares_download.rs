@@ -53,7 +53,7 @@ async fn run(config: &Configuration, transfer_client: &mut TransferClient<'_>) -
         )
         .await?;
     let mut t_spec = transfer_spec_from_setup(&response_data)?;
-    // folder on this computer
+    // folder on this computer: use an absolute path, a relative one starts from the current folder of `transferd`
     t_spec["destination_root"] = json!(config.log_folder);
     t_spec["paths"] = json!(paths);
 

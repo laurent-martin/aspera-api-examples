@@ -39,7 +39,7 @@ async fn run(config: &Configuration, transfer_client: &mut TransferClient<'_>) -
         "ssh_port": server_url.port().unwrap_or(SSH_DEFAULT_PORT),
         "remote_user": config.param("server", "username", None)?,
         "remote_password": config.param("server", "password", None)?,
-        // folder on this computer
+        // folder on this computer: use an absolute path, a relative one starts from the current folder of `transferd`
         "destination_root": config.log_folder,
         "paths": [{"source": config.param("server", "file_download", None)?}],
     });

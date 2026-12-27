@@ -50,7 +50,7 @@ public final class SharesDownload {
                                             .put("paths", paths))));
             JSONObject tSpec = TransferClient.transferSpecFromSetup(
                     sharesApi.create("files/download_setup", setupRequest));
-            // folder on this computer
+            // folder on this computer: use an absolute path, a relative one starts from the current folder of `transferd`
             tSpec.put("destination_root", config.getLogFolder().toString());
             tSpec.put("paths", paths);
 

@@ -40,7 +40,7 @@ internal static class SharesDownload
                         ["transfer_request"] = new JsonObject { ["paths"] = paths },
                     }),
                 }));
-            // folder on this computer
+            // folder on this computer: use an absolute path, a relative one starts from the current folder of `transferd`
             tSpec["destination_root"] = config.LogFolder;
             // a JSON node has only one parent: copy it
             tSpec["paths"] = paths.DeepClone();
