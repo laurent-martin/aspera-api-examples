@@ -52,9 +52,9 @@ public final class Configuration {
             "info", Level.INFO,
             "warning", Level.WARNING,
             "error", Level.SEVERE);
-    // end of the names of secrets, case-insensitive
+    // end of the names of secrets and personal data (cookie: name and email of the user), case-insensitive
     private static final String SECRET_NAMES =
-            "(?:assertion|authorization|api_?key|passphrase|password|private_key|secret|token)";
+            "(?:assertion|authorization|api_?key|cookie|passphrase|password|private_key|secret|token)";
     // content of a JSON string, not empty, with escaped characters
     // possessive quantifiers (`*+`): no recursion, else a long string overflows the stack
     private static final String JSON_STRING = "(?:[^\"\\\\]|\\\\.)[^\"\\\\]*+(?:\\\\.[^\"\\\\]*+)*+";

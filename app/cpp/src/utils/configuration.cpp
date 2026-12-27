@@ -41,8 +41,9 @@ const std::map<std::string, LogLevel> LOG_LEVELS = {
     {"warning", LogLevel::warning},
     {"error", LogLevel::error},
 };
-// end of the names of secrets, case-insensitive
-const std::string SECRET_NAMES = "(?:assertion|authorization|api_?key|passphrase|password|private_key|secret|token)";
+// end of the names of secrets and personal data (cookie: name and email of the user), case-insensitive
+const std::string SECRET_NAMES =
+    "(?:assertion|authorization|api_?key|cookie|passphrase|password|private_key|secret|token)";
 // content of a JSON string, not empty, with escaped characters
 // `*+` does not keep the previous positions of the repetition: the memory used does not depend on the size of the text
 const std::string JSON_STRING = R"((?:[^"\\]|\\.)[^"\\]*+(?:\\.[^"\\]*+)*+)";

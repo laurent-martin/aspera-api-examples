@@ -33,9 +33,9 @@ public class Configuration
         ["warning"] = LogLevel.Warning,
         ["error"] = LogLevel.Error,
     };
-    // end of the names of secrets, case-insensitive
+    // end of the names of secrets and personal data (cookie: name and email of the user), case-insensitive
     private const string SecretNames =
-        "(?:assertion|authorization|api_?key|passphrase|password|private_key|secret|token)";
+        "(?:assertion|authorization|api_?key|cookie|passphrase|password|private_key|secret|token)";
     // content of a JSON string, not empty, with escaped characters
     private const string JsonString = """(?:[^"\\]|\\.)[^"\\]*(?:\\.[^"\\]*)*""";
     // secrets in logs: each alternative keeps the text around the secret

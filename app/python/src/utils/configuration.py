@@ -28,8 +28,8 @@ LOG_LEVELS = {
     'warning': logging.WARNING,
     'error': logging.ERROR,
 }
-# end of the names of secrets, case-insensitive
-SECRET_NAMES = '(?:assertion|authorization|api_?key|passphrase|password|private_key|secret|token)'
+# end of the names of secrets and personal data (cookie: name and email of the user), case-insensitive
+SECRET_NAMES = '(?:assertion|authorization|api_?key|cookie|passphrase|password|private_key|secret|token)'
 # content of a JSON string, not empty, with escaped characters
 JSON_STRING = r'(?:[^"\\]|\\.)[^"\\]*(?:\\.[^"\\]*)*'
 # secrets in logs: each alternative keeps the text around the secret

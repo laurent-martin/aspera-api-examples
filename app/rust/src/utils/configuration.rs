@@ -26,8 +26,8 @@ static SPECIAL_VALUE_REGEX: LazyLock<Regex> =
 const FILE_VALUE_PREFIX: &str = "@file:";
 /// environment variable with the main folder of the repository, optional
 const DIR_TOP_VAR: &str = "DIR_TOP";
-/// end of the names of secrets, case-insensitive
-const SECRET_NAMES: &str = "(?:assertion|authorization|api_?key|passphrase|password|private_key|secret|token)";
+/// end of the names of secrets and personal data (cookie: name and email of the user), case-insensitive
+const SECRET_NAMES: &str = "(?:assertion|authorization|api_?key|cookie|passphrase|password|private_key|secret|token)";
 /// content of a JSON string, not empty, with escaped characters
 const JSON_STRING: &str = r#"(?:[^"\\]|\\.)[^"\\]*(?:\\.[^"\\]*)*"#;
 /// secrets in logs: each alternative keeps the text around the secret

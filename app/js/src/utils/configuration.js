@@ -22,8 +22,8 @@ const FILE_VALUE_PREFIX = '@file:';
 const DIR_TOP_VAR = 'DIR_TOP';
 // values of `misc.level` in the configuration file, by priority
 const LOG_LEVELS = { error: 0, warning: 1, info: 2, debug: 3 };
-// end of the names of secrets, case-insensitive
-const SECRET_NAMES = '(?:assertion|authorization|api_?key|passphrase|password|private_key|secret|token)';
+// end of the names of secrets and personal data (cookie: name and email of the user), case-insensitive
+const SECRET_NAMES = '(?:assertion|authorization|api_?key|cookie|passphrase|password|private_key|secret|token)';
 // content of a JSON string, not empty, with escaped characters
 const JSON_STRING = String.raw`(?:[^"\\]|\\.)[^"\\]*(?:\\.[^"\\]*)*`;
 // secrets in logs: each alternative keeps the text around the secret

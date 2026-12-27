@@ -56,6 +56,11 @@
       "expected": "<AccessKey><Id>visible</Id><Secret>***</Secret></AccessKey>"
     },
     {
+      "name": "cookie: name and email of the user",
+      "input": "{\"cookie\": \"<COOKIE>\", \"direction\": \"send\"}",
+      "expected": "{\"cookie\": \"***\", \"direction\": \"send\"}"
+    },
+    {
       "name": "text without secret",
       "input": "Transfer: RUNNING 12.3 Mbps",
       "expected": "Transfer: RUNNING 12.3 Mbps"
