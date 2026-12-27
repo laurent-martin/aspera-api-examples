@@ -34,6 +34,8 @@ public final class ServerV2 {
 
             // `direction` is relative to the client: `send` is an upload, `receive` is a download
             JSONObject tSpec = new JSONObject()
+                    // optional: title of the transfer
+                    .put("title", "Sample transfer")
                     .put("direction", "send")
                     .put("remote_host", serverUrl.getHost())
                     .put("session_initiation", new JSONObject()
@@ -41,6 +43,9 @@ public final class ServerV2 {
                                     .put("ssh_port", serverUrl.getPort() == -1 ? SSH_DEFAULT_PORT : serverUrl.getPort())
                                     .put("remote_user", config.param("server", "username"))
                                     .put("remote_password", config.param("server", "password"))))
+                    // optional: cipher of the transfer
+                    .put("security", new JSONObject()
+                            .put("cipher", "aes-256"))
                     .put("assets", new JSONObject()
                             .put("destination_root", config.param("server", "folder_upload")));
             config.addSources(tSpec, "assets.paths");

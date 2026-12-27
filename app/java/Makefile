@@ -1,5 +1,5 @@
 DIR_TOP=$(realpath ../..)/
-TEST_CASES=Minimal Server ServerV2 Node NodeV2 Shares Faspex5 Faspex5Remote Aoc Cos ServerPersistent ServerStream
+TEST_CASES=Minimal Server ServerV2 ServerDownload ServerPaths Node NodeV2 Shares SharesDownload Faspex5 Faspex5Remote Aoc AocFiles Cos ServerPersistent ServerStream
 include $(DIR_TOP)common.mak
 # location of sample code
 SRC=src/main/java/

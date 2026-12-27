@@ -3,14 +3,13 @@ package examples;
 import com.ibm.software.aspera.transferd.api.TransferServiceGrpc;
 import com.ibm.software.aspera.transferd.api.Transferd;
 import io.grpc.StatusException;
-import io.grpc.stub.BlockingClientCall;
+import io.grpc.stub.StreamObserver;
 import java.io.IOException;
 import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.logging.Logger;
@@ -35,21 +34,70 @@ public final class ServerPersistent {
     private ServerPersistent() {}
 
     /**
+     * Follow a transfer with the asynchronous client: gRPC calls the observer in another thread, on each event.
+     *
+     * @param service client of the daemon API
+     * @param transferId identifier of the transfer
+     * @return result of the transfer, available when it ends, or after the max duration of the session
+     */
+    private static Future<Void> monitorTransfer(TransferServiceGrpc.TransferServiceBlockingV2Stub service,
+            String transferId) {
+        // only the first result is kept: an error after the end of the transfer is ignored
+        CompletableFuture<Void> transferEnd = new CompletableFuture<>();
+        StreamObserver<Transferd.TransferResponse> observer = new StreamObserver<>() {
+            @Override
+            public void onNext(Transferd.TransferResponse event) {
+                TransferClient.logStatus(event.getStatus(), event.getTransferInfo().getAverageRateKbps());
+                try {
+                    TransferClient.checkStatus(event);
+                } catch (IOException e) {
+                    transferEnd.completeExceptionally(e);
+                }
+                if (event.getStatus() == Transferd.TransferStatus.COMPLETED) {
+                    transferEnd.complete(null);
+                }
+            }
+
+            @Override
+            public void onError(Throwable error) {
+                transferEnd.completeExceptionally(
+                        new IOException("Transfer monitoring failed: " + error.getMessage(), error));
+            }
+
+            @Override
+            public void onCompleted() {
+                transferEnd.completeExceptionally(
+                        new IOException("Transfer monitoring ended before transfer completion"));
+            }
+        };
+        // only the events of this transfer
+        TransferServiceGrpc.newStub(service.getChannel())
+                .withDeadlineAfter(SESSION_TIMEOUT_SEC, TimeUnit.SECONDS)
+                .monitorTransfers(Transferd.RegistrationRequest.newBuilder()
+                        .addFilters(Transferd.RegistrationFilter.newBuilder()
+                                .setOperator(Transferd.RegistrationFilterOperator.OR)
+                                .addTransferId(transferId))
+                        .build(), observer);
+        return transferEnd;
+    }
+
+    /**
      * Generate files over time, add them to the persistent session, then close the session.
      *
      * @param config configuration of the samples
      * @param service client of the daemon API
      * @param transferId identifier of the transfer
-     * @param monitor result of the transfer, available when it ends
+     * @param transferEnd result of the transfer, available when it ends
      */
     private static void addFiles(Configuration config, TransferServiceGrpc.TransferServiceBlockingV2Stub service,
-            String transferId, Future<?> monitor)
+            String transferId, Future<Void> transferEnd)
             throws IOException, InterruptedException, StatusException, ExecutionException {
         int fileCount = config.paramInt("server", "persist_max", 10);
         int intervalMs = config.paramInt("server", "persist_ms", 100);
         Path folder = Files.createTempDirectory("persistent.");
         folder.toFile().deleteOnExit();
         for (int index = 1; index <= fileCount; index++) {
+            // only real files are supported in a persistent session (no `faux:///`)
             String fileName = String.format("file%03d", index);
             Path file = Files.writeString(folder.resolve(fileName), "Hello World " + index + "!");
             file.toFile().deleteOnExit();
@@ -66,9 +114,9 @@ public final class ServerPersistent {
                 throw new IOException("Failed to add file: " + response.getError().getDescription());
             }
             Thread.sleep(intervalMs);
-            if (monitor.isDone()) {
+            if (transferEnd.isDone()) {
                 // the transfer failed: throw the exception
-                monitor.get();
+                transferEnd.get();
             }
         }
         // the transfer ends when all files are transferred
@@ -97,8 +145,7 @@ public final class ServerPersistent {
         Configuration config = new Configuration(args);
 
         // the daemon is stopped at the end of the block
-        try (TransferClient transferClient = new TransferClient(config);
-                ExecutorService executor = Executors.newSingleThreadExecutor()) {
+        try (TransferClient transferClient = new TransferClient(config)) {
             URI serverUrl = URI.create(config.param("server", "url"));
             if (!"ssh".equals(serverUrl.getScheme())) {
                 throw new IllegalArgumentException("Expecting SSH URL: " + serverUrl);
@@ -117,31 +164,22 @@ public final class ServerPersistent {
             TransferServiceGrpc.TransferServiceBlockingV2Stub service = transferClient.getTransferService();
             LOGGER.info("Starting persistent session");
             Configuration.logDump("Transfer spec", tSpec);
-            BlockingClientCall<?, Transferd.TransferResponse> events = service
+            Transferd.StartTransferResponse response = service
                     .withDeadlineAfter(SESSION_TIMEOUT_SEC, TimeUnit.SECONDS)
-                    .startTransferWithMonitor(Transferd.TransferRequest.newBuilder()
+                    .startTransfer(Transferd.TransferRequest.newBuilder()
                             .setTransferType(Transferd.TransferType.FILE_PERSISTENT)
                             .setConfig(Transferd.TransferConfig.getDefaultInstance())
                             .setTransferSpec(tSpec.toString())
                             .build());
-            try {
-                // the first event has the identifier of the transfer
-                Transferd.TransferResponse event = events.read();
-                if (event == null) {
-                    throw new IOException("Transfer monitoring ended before transfer completion");
-                }
-                TransferClient.checkStatus(event);
-                // follow the transfer in another thread
-                Future<?> monitor = executor.submit(() -> {
-                    TransferClient.waitTransfer(events);
-                    return null;
-                });
-                addFiles(config, service, event.getTransferId(), monitor);
-                monitor.get();
-            } finally {
-                // on error, the other thread also ends
-                events.cancel("End of sample", null);
+            if (response.hasError()) {
+                throw new IOException("Transfer failed: " + response.getError().getDescription().strip());
             }
+
+            // the session does not end before it is closed: the monitoring can start after the transfer.
+            // the other samples use `StartTransferWithMonitor`: a short transfer may end before the monitoring starts
+            Future<Void> transferEnd = monitorTransfer(service, response.getTransferId());
+            addFiles(config, service, response.getTransferId(), transferEnd);
+            transferEnd.get();
         }
     }
 }

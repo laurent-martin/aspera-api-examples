@@ -1,0 +1,131 @@
+package examples;
+
+import java.io.IOException;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.logging.Logger;
+import org.json.JSONArray;
+import org.json.JSONObject;
+import utils.Configuration;
+import utils.Rest;
+import utils.TransferClient;
+
+/** Aspera on Cloud (AoC): upload files to the home folder of a workspace (application Files). */
+public final class AocFiles {
+    private static final Logger LOGGER = Logger.getLogger(AocFiles.class.getName());
+    // API of AoC: https://developer.ibm.com/apis/catalog?search=%22aspera%20on%20cloud%20api%22
+    private static final String AOC_API_URL = "https://api.ibmaspera.com/api/v1";
+    private static final String AOC_TOKEN_AUDIENCE = "https://api.asperafiles.com/api/v1/oauth2/token";
+
+    private AocFiles() {}
+
+    /**
+     * Find a resource of AoC by its name.
+     *
+     * @param aocApi REST client of AoC
+     * @param endpoint type of resource: {@code workspaces}, {@code dropboxes}...
+     * @param name name of the resource
+     * @param query additional query parameters
+     * @return information about the resource
+     */
+    private static JSONObject lookupByName(Rest aocApi, String endpoint, String name, Map<String, String> query)
+            throws IOException, InterruptedException {
+        Map<String, String> lookupQuery = new HashMap<>(query);
+        lookupQuery.put("q", name);
+        JSONArray resources = (JSONArray) aocApi.read(endpoint, lookupQuery);
+        if (resources.length() != 1) {
+            throw new IOException("Found " + resources.length() + " " + endpoint + " for " + name);
+        }
+        return resources.getJSONObject(0);
+    }
+
+    /**
+     * Generate the transfer cookie of AoC, that identifies the application and the user.
+     *
+     * @param app AoC application, e.g. {@code files}
+     * @param userName name of the user
+     * @param userId identifier of the user: email
+     * @return cookie
+     */
+    private static String generateCookie(String app, String userName, String userId) {
+        return String.join(
+                ":",
+                "aspera.aoc",
+                Configuration.base64Encode(app),
+                Configuration.base64Encode(userName),
+                Configuration.base64Encode(userId));
+    }
+
+    /**
+     * Run the sample.
+     *
+     * @param args files to transfer
+     * @throws IOException on error of a server or of the transfer
+     * @throws InterruptedException if the wait is interrupted
+     */
+    public static void main(String... args) throws IOException, InterruptedException {
+        Configuration config = new Configuration(args);
+
+        // the daemon is stopped at the end of the block
+        try (TransferClient transferClient = new TransferClient(config)) {
+            Rest aocApi = new Rest(AOC_API_URL);
+            aocApi.setAuthBearer(Map.ofEntries(
+                    Map.entry("token_url", AOC_API_URL + "/oauth2/" + config.param("aoc", "org") + "/token"),
+                    Map.entry("key_pem_path", config.param("aoc", "private_key")),
+                    Map.entry("client_id", config.param("aoc", "client_id")),
+                    Map.entry("client_secret", config.param("aoc", "client_secret")),
+                    Map.entry("iss", config.param("aoc", "client_id")),
+                    Map.entry("aud", AOC_TOKEN_AUDIENCE),
+                    Map.entry("sub", config.param("aoc", "user_email")),
+                    Map.entry("org", config.param("aoc", "org"))));
+            aocApi.setDefaultScope("user:all");
+
+            LOGGER.info("Getting user information");
+            JSONObject userInfo = (JSONObject) aocApi.read("self");
+
+            LOGGER.info("Getting workspace");
+            JSONObject workspaceInfo = lookupByName(aocApi, "workspaces", config.param("aoc", "workspace"), Map.of());
+
+            // the node is the HSTS of the home folder of the workspace
+            LOGGER.info("Getting node information");
+            JSONObject nodeInfo = (JSONObject) aocApi.read("nodes/" + workspaceInfo.getString("home_node_id"));
+            String folderId = workspaceInfo.getString("home_file_id");
+
+            // AoC does not provide the transfer spec: the client builds it, with a bearer token for the node
+            // tags of the transfer spec:
+            // - `node`: mandatory, HSTS authorizes the bearer token for this access key and folder
+            // - `app`, `files`: mandatory, AoC links the transfer to the folder
+            // - `usage_id`, `xfer_retry`: optional
+            LOGGER.info("Getting transfer spec");
+            String accessKey = nodeInfo.getString("access_key");
+            JSONObject tSpec = new JSONObject()
+                    .put("direction", "send")
+                    .put("remote_host", nodeInfo.getString("host"))
+                    .put("remote_user", "xfer")
+                    .put("ssh_port", 33001)
+                    .put("fasp_port", 33001)
+                    .put("token", aocApi.bearerAuthorization("node." + accessKey + ":user:all"))
+                    .put("cookie", generateCookie("files", userInfo.getString("name"), userInfo.getString("email")))
+                    .put("create_dir", true)
+                    .put("target_rate_kbps", 100000)
+                    .put("tags", new JSONObject()
+                            .put("aspera", new JSONObject()
+                                    .put("app", "files")
+                                    .put("files", new JSONObject()
+                                            .put("node_id", nodeInfo.getString("id"))
+                                            .put("parentCwd", nodeInfo.getString("id") + ":" + folderId)
+                                            .put("files_transfer_action", "upload_file")
+                                            .put("workspace_name", workspaceInfo.getString("name"))
+                                            .put("workspace_id", workspaceInfo.getString("id")))
+                                    .put("node", new JSONObject()
+                                            .put("access_key", accessKey)
+                                            .put("file_id", folderId))
+                                    .put("usage_id", "aspera.files.workspace." + workspaceInfo.getString("id"))
+                                    .put("xfer_retry", 3600)));
+            config.addSources(tSpec, "paths");
+
+            LOGGER.info("Uploading files");
+            transferClient.startTransferAndWait(tSpec);
+        }
+    }
+}

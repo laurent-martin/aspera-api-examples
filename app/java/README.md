@@ -12,7 +12,22 @@ refer to [`build.gradle`](build.gradle).
 `make` downloads the libraries, generates the gRPC stub code from `transferd.proto`,
 and creates a jar with all samples and their dependencies.
 
-No `.jar` or `.class` file of the SDK is used.
+No `.jar` or `.class` file of the SDK is used:
+
+```mermaid
+flowchart LR
+    subgraph app [Application]
+        classes[App classes] --> stubs[Generated stub classes]
+    end
+    proto[proto file] -- compile --> stubs
+    classes -- "API (REST)" --> faspex[Faspex]
+    stubs -- gRPC --> transferd
+    subgraph native [Native executables]
+        transferd --> ascp
+    end
+    ascp -- "FASP transfer" --> hsts[HSTS]
+    faspex -- "API (REST)" --> hsts
+```
 
 To use a specific JDK, set the environment variable `JAVA_HOME`, for example on macOS:
 
@@ -53,14 +68,17 @@ java -cp build/libs/java_samples-0.1-all.jar examples.Faspex5 /path/to/file
 ```
 
 Arguments are the files to transfer.
+To upload test data without a file, use `faux:///<NAME>?<SIZE>`, for example `'faux:///10m?10m'`:
+`ascp` generates the data (not for the samples `ServerPersistent`, `ServerStream` and `SharesDownload`).
 The main folder of the repository is found from the current folder: to use another one, set the environment variable `DIR_TOP`.
 
 ## Samples only in Java
 
 These samples need the identifier of the transfer before its end: they use the API of the Transfer Daemon directly.
-They follow the transfer in a second thread, and stop after a maximum time.
+They follow the transfer in another thread, and stop after a maximum time.
 
 - `ServerPersistent`: adds files over time to the same transfer session (`FILE_PERSISTENT`).
+  It shows the asynchronous client (`StreamObserver`), with `StartTransfer`, then `MonitorTransfers`.
   The number of files and the interval are the parameters `persist_max` and `persist_ms` of the section `server`.
 - `ServerStream`: sends data to the daemon, which writes it to files on the server (`STREAM_TO_FILE_UPLOAD`).
 

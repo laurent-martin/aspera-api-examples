@@ -25,6 +25,8 @@ import utils.TransferClient;
  *
  * <p>The sample sends the data to the Transfer Daemon, which does not read local files. Here the data is the content
  * of the files of the command line.
+ *
+ * @see <a href="https://www.youtube.com/watch?v=zCXN4wj0uPo&amp;t=3200s">Video about gRPC streaming in Java</a>
  */
 public final class ServerStream {
     private static final Logger LOGGER = Logger.getLogger(ServerStream.class.getName());
@@ -62,7 +64,8 @@ public final class ServerStream {
                         .setPath(path.getFileName().toString())
                         .setSize(size);
                 try (InputStream input = Files.newInputStream(path)) {
-                    // send exactly the announced size (more data breaks the next file), and at least one message (empty file)
+                    // send exactly the announced size: more data breaks the next file
+                    // send at least one message: the file can be empty
                     long sent = 0;
                     do {
                         byte[] data = input.readNBytes((int) Math.min(CHUNK_SIZE, size - sent));

@@ -367,7 +367,7 @@ public final class TransferClient implements AutoCloseable {
      * @param status transfer status
      * @param averageRateKbps average rate in kilobits per second
      */
-    private static void logStatus(Transferd.TransferStatus status, long averageRateKbps) {
+    public static void logStatus(Transferd.TransferStatus status, long averageRateKbps) {
         String rate = status == Transferd.TransferStatus.RUNNING
                 ? String.format(Locale.ROOT, " %.1f Mbps", averageRateKbps / 1000.0)
                 : "";

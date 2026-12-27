@@ -109,6 +109,7 @@ public final class Aoc {
                                     .put("type", "dropbox")))
                     .put("name", PACKAGE_NAME)
                     .put("note", "My package note")
+                    // these two parameters can also be set later, with PUT packages/<id>
                     .put("sent", true)
                     .put("transfers_expected", TRANSFER_SESSIONS));
 
