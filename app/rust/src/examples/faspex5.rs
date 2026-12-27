@@ -1,74 +1,89 @@
+//! Faspex: send a package with local files to myself.
+
+use anyhow::{Context, Result};
 use samples::utils::configuration::Configuration;
-use samples::utils::rest;
+use samples::utils::rest::{AuthData, Rest};
 use samples::utils::transfer_client::TransferClient;
 use serde_json::json;
-use serde_json::Value;
-use std::error::Error;
-use std::sync::Arc;
 
-const F5_API_PATH_V5: &str = "/api/v5";
-const F5_API_PATH_TOKEN: &str = "/auth/token";
+/// paths below the URL of Faspex
+const FASPEX_API_PATH: &str = "/api/v5";
+const FASPEX_TOKEN_PATH: &str = "/auth/token";
+const PACKAGE_NAME: &str = "Sample package";
+/// number of parallel transfer sessions (typically, 1)
+const TRANSFER_SESSIONS: u32 = 1;
+/// files of at least this size, in bytes, are split between sessions
+const MULTI_SESSION_THRESHOLD: u32 = 500000;
 
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn Error>> {
-    // config file parameters for sample code
-    let config = Arc::new(Configuration::new()?);
-    // simplified transfer client
-    let mut transfer_client: TransferClient = TransferClient::new(Arc::clone(&config));
-    // Faspex 5 API
-    let faspex_base_url = config.param_str("faspex5", "url")?;
-    let mut f5_api = rest::Rest::new(
-        &format!("{faspex_base_url}{F5_API_PATH_V5}"),
-        config.param_bool("faspex5", "verify")?,
-    )?;
-    f5_api.set_bearer(rest::BearerData {
-        token_url: format!("{faspex_base_url}{F5_API_PATH_TOKEN}"),
-        key_pem_path: config.param_str("faspex5", "private_key")?,
-        client_id: config.param_str("faspex5", "client_id")?,
-        client_secret: config.param_str("faspex5", "client_secret")?,
-        iss: config.param_str("faspex5", "client_id")?,
-        aud: config.param_str("faspex5", "client_id")?,
-        sub: format!("user:{}", config.param_str("faspex5", "username")?),
+async fn main() -> Result<()> {
+    let config = Configuration::new()?;
+    let mut transfer_client = TransferClient::new(&config)?;
+    let result = run(&config, &mut transfer_client).await;
+    // always stop the daemon, also on error
+    transfer_client.shutdown().await;
+    result
+}
+
+/// Create the package, get its transfer spec, and upload the files.
+///
+/// # Arguments
+/// * `config` - configuration of the samples
+/// * `transfer_client` - transfer client
+async fn run(config: &Configuration, transfer_client: &mut TransferClient<'_>) -> Result<()> {
+    let faspex_url = config.param("faspex5", "url", None)?;
+    let mut faspex_api = Rest::new(&format!("{faspex_url}{FASPEX_API_PATH}"))?;
+    faspex_api.set_verify(config.param_bool("faspex5", "verify", Some(true))?)?;
+    faspex_api.set_auth_bearer(AuthData {
+        token_url: format!("{faspex_url}{FASPEX_TOKEN_PATH}"),
+        key_pem_path: config.param("faspex5", "private_key", None)?,
+        client_id: config.param("faspex5", "client_id", None)?,
+        client_secret: config.param("faspex5", "client_secret", None)?,
+        iss: config.param("faspex5", "client_id", None)?,
+        aud: config.param("faspex5", "client_id", None)?,
+        sub: format!("user:{}", config.param("faspex5", "username", None)?),
         org: None,
-    });
-    f5_api.set_default_scope(None).await?;
-    // Create package
+    })?;
+    faspex_api.set_default_scope(None).await?;
+
+    // this allocates a folder for the package on the storage
+    // the type of a recipient is `user` by default: see faspex5_remote for a shared inbox
     log::info!("Creating package");
-    let res: Value = f5_api
+    let package_info = faspex_api
         .create(
             "packages",
             &json!({
-                "title": "Sample package",
-                "recipients": [{
-                    "name": config.param_str("faspex5", "username")?
-                }]
+                "title": PACKAGE_NAME,
+                "recipients": [{"name": config.param("faspex5", "username", None)?}],
             }),
-            None,
+            &[],
         )
         .await?;
-    let package_id = res["id"].as_str().unwrap();
-    // Create transfer spec
-    let mut upload_request = json!({});
-    config.add_files_to_ts("paths", &mut upload_request)?;
+    let package_id = package_info["id"]
+        .as_str()
+        .context("No package identifier in response")?;
+
     log::info!("Getting transfer spec");
-    // transfer_type=connect: transfer spec for a web client, also usable by the Transfer SDK
-    let mut transfer_spec: Value = f5_api
+    let mut upload_request = json!({});
+    config.add_sources(&mut upload_request, "paths")?;
+    // transfer_type=connect: transfer spec for a web client, also usable by the Transfer Daemon
+    let mut t_spec = faspex_api
         .create(
             &format!("packages/{package_id}/transfer_spec/upload"),
             &upload_request,
-            Some(&[("transfer_type", "connect")]),
+            &[("transfer_type", "connect")],
         )
         .await?;
-    // remove `authentication`: not used by the Transfer SDK
-    transfer_spec
-        .as_object_mut()
-        .unwrap()
-        .remove("authentication");
-    config.add_files_to_ts("paths", &mut transfer_spec)?;
-    // upload files to package
+    // not used by the Transfer Daemon
+    if let Some(fields) = t_spec.as_object_mut() {
+        fields.shift_remove("authentication");
+    }
+    if TRANSFER_SESSIONS != 1 {
+        t_spec["multi_session"] = json!(TRANSFER_SESSIONS);
+        t_spec["multi_session_threshold"] = json!(MULTI_SESSION_THRESHOLD);
+    }
+    config.add_sources(&mut t_spec, "paths")?;
+
     log::info!("Uploading files");
-    transfer_client
-        .transfer_start_and_wait(&transfer_spec)
-        .await?;
-    Ok(())
+    transfer_client.start_transfer_and_wait(&t_spec).await
 }

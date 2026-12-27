@@ -2,46 +2,67 @@
 name = "samples"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.88"
+publish = false
 
 [dependencies]
-log = "0.4.34"
-env_logger = "0.11.11"
-serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.151"
-# serde_yaml is deprecated: maintained fork with the same API
-serde_yaml_ng = "0.10.0"
-url = "2.5.8"
-tonic = "0.14.6"
-tonic-prost = "0.14.6"
-tokio = { version = "1.53.1", features = ["full"] }
-prost = "0.14.4"
-reqwest = { version = "0.13.5", features = ["json", "form", "query"] }
+anyhow = "1.0.105"
+base64 = "0.23.1"
+env_logger = { version = "0.11.13", default-features = false }
 # crypto backend: aws-lc-rs (also used by rustls in reqwest)
 jsonwebtoken = { version = "11.1.0", features = ["aws_lc_rs"] }
-uuid = { version = "1.26.1", features = ["v4"] }
+log = "0.4.34"
+prost = "0.14.4"
 regex = "1.13.1"
-ssh2 = "0.9.6"
+reqwest = { version = "0.13.5", features = ["form", "json", "query"] }
+serde = { version = "1.0.229", features = ["derive"] }
+# preserve_order: the fields of a transfer spec stay in the order of the code
+serde_json = { version = "1.0.151", features = ["preserve_order"] }
+# serde_yaml is deprecated: maintained fork with the same API
+serde_yaml_ng = "0.10.0"
+ssh2 = "0.9.7"
+tokio = { version = "1.55.0", features = ["macros", "process", "rt-multi-thread", "time"] }
+# only the client: no server
+tonic = { version = "0.14.6", default-features = false, features = ["channel", "codegen"] }
+tonic-prost = "0.14.6"
+url = "2.5.8"
+uuid = { version = "1.26.1", features = ["v4"] }
 
 # send SIGINT to the daemon
 [target.'cfg(unix)'.dependencies]
-libc = "0.2.189"
+nix = { version = "0.32.0", features = ["signal"] }
 
 [build-dependencies]
 tonic-prost-build = "0.14.6"
 
+# one executable per sample
+[[bin]]
+name = "minimal"
+path = "src/examples/minimal.rs"
 [[bin]]
 name = "server"
 path = "src/examples/server.rs"
 [[bin]]
+name = "server_v2"
+path = "src/examples/server_v2.rs"
+[[bin]]
+name = "node"
+path = "src/examples/node.rs"
+[[bin]]
+name = "node_v2"
+path = "src/examples/node_v2.rs"
+[[bin]]
+name = "shares"
+path = "src/examples/shares.rs"
+[[bin]]
 name = "faspex5"
 path = "src/examples/faspex5.rs"
+[[bin]]
+name = "faspex5_remote"
+path = "src/examples/faspex5_remote.rs"
 [[bin]]
 name = "aoc"
 path = "src/examples/aoc.rs"
 [[bin]]
 name = "server_cmd"
 path = "src/examples/server_cmd.rs"
-
-[[bin]]
-name = "minimal"
-path = "src/examples/minimal.rs"

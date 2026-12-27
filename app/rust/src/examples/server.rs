@@ -1,40 +1,46 @@
+//! HSTS: upload files with SSH credentials, and a transfer spec V1.
+
+use anyhow::{Result, bail};
 use samples::utils::configuration::Configuration;
 use samples::utils::transfer_client::TransferClient;
 use serde_json::json;
-use std::error::Error;
-use std::sync::Arc;
 use url::Url;
 
+/// port of SSH on an HSTS, if not specified in the URL
+const SSH_DEFAULT_PORT: u16 = 33001;
+
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn Error>> {
-    let config = Arc::new(Configuration::new()?);
-    let mut transfer_client: TransferClient = TransferClient::new(Arc::clone(&config));
-    let server_url = config.param_str("server", "url")?;
-    let server_uri = Url::parse(&server_url)?;
-    if server_uri.scheme() != "ssh" {
-        return Err(format!("Expecting SSH URL: {server_url}").into());
+async fn main() -> Result<()> {
+    let config = Configuration::new()?;
+    let mut transfer_client = TransferClient::new(&config)?;
+    let result = run(&config, &mut transfer_client).await;
+    // always stop the daemon, also on error
+    transfer_client.shutdown().await;
+    result
+}
+
+/// Build the transfer spec, and upload the files.
+///
+/// # Arguments
+/// * `config` - configuration of the samples
+/// * `transfer_client` - transfer client
+async fn run(config: &Configuration, transfer_client: &mut TransferClient<'_>) -> Result<()> {
+    let server_url = Url::parse(&config.param("server", "url", None)?)?;
+    if server_url.scheme() != "ssh" {
+        bail!("Expecting SSH URL: {server_url}");
     }
-    // Create V2 transfer spec
-    let mut transfer_spec = json!({
-        "title": "test with transfer spec V2",
-        "remote_host": server_uri.host_str().unwrap_or_default(),
-        "session_initiation": {
-            "ssh": {
-                "ssh_port": server_uri.port_or_known_default().unwrap_or(33001),
-                "remote_user": config.param_str("server", "username")?,
-                "remote_password": config.param_str("server", "password")?,
-            }
-        },
+
+    // `direction` is relative to the client: `send` is an upload, `receive` is a download
+    let mut t_spec = json!({
         "direction": "send",
-        "assets": {
-            "destination_root": config.param_str("server", "folder_upload")?,
-            "paths": []
-        }
+        "remote_host": server_url.host_str(),
+        "ssh_port": server_url.port().unwrap_or(SSH_DEFAULT_PORT),
+        "remote_user": config.param("server", "username", None)?,
+        "remote_password": config.param("server", "password", None)?,
+        "destination_root": config.param("server", "folder_upload", None)?,
     });
-    config.add_files_to_ts("assets.paths", &mut transfer_spec)?;
+    config.add_sources(&mut t_spec, "paths")?;
+
     log::info!("Uploading files");
-    transfer_client
-        .transfer_start_and_wait(&transfer_spec)
-        .await?;
-    Ok(())
+    transfer_client.start_transfer_and_wait(&t_spec).await
 }
