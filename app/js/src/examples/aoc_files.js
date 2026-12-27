@@ -1,0 +1,110 @@
+#!/usr/bin/env node
+/**
+ * Aspera on Cloud (AoC): upload files to the home folder of a workspace (application Files).
+ */
+import { Configuration, logger } from '../utils/configuration.js';
+import { Rest } from '../utils/rest.js';
+import { TransferClient } from '../utils/transfer_client.js';
+
+// API of AoC: https://developer.ibm.com/apis/catalog?search=%22aspera%20on%20cloud%20api%22
+const AOC_API_URL = 'https://api.ibmaspera.com/api/v1';
+const AOC_TOKEN_AUDIENCE = 'https://api.asperafiles.com/api/v1/oauth2/token';
+
+/**
+ * Find a resource of AoC by its name.
+ * @param {Rest} aocApi REST client of AoC
+ * @param {string} endpoint type of resource: `workspaces`, `dropboxes`...
+ * @param {string} name name of the resource
+ * @param {Object<string, string>|null} [query] additional query parameters, or none
+ * @returns {Promise<object>} information about the resource
+ */
+async function lookupByName(aocApi, endpoint, name, query = null) {
+    const resources = await aocApi.read(endpoint, { ...query, q: name });
+    if (resources.length !== 1) {
+        throw new Error(`Found ${resources.length} ${endpoint} for ${name}`);
+    }
+    return resources[0];
+}
+
+/**
+ * Generate the transfer cookie of AoC, that identifies the application and the user.
+ * @param {string} app AoC application, e.g. `files`
+ * @param {string} userName name of the user
+ * @param {string} userId identifier of the user: email
+ * @returns {string} cookie
+ */
+function generateCookie(app, userName, userId) {
+    const encoded = [app, userName, userId].map((value) => Buffer.from(value).toString('base64'));
+    return ['aspera.aoc', ...encoded].join(':');
+}
+
+const config = new Configuration();
+const transferClient = new TransferClient(config);
+
+try {
+    const aocApi = new Rest(AOC_API_URL);
+    aocApi.setAuthBearer({
+        token_url: `${AOC_API_URL}/oauth2/${config.param('aoc', 'org')}/token`,
+        key_pem_path: config.param('aoc', 'private_key'),
+        client_id: config.param('aoc', 'client_id'),
+        client_secret: config.param('aoc', 'client_secret'),
+        iss: config.param('aoc', 'client_id'),
+        aud: AOC_TOKEN_AUDIENCE,
+        sub: config.param('aoc', 'user_email'),
+        org: config.param('aoc', 'org'),
+    });
+    await aocApi.setDefaultScope('user:all');
+
+    logger.info('Getting user information');
+    const userInfo = await aocApi.read('self');
+
+    logger.info('Getting workspace');
+    const workspaceInfo = await lookupByName(aocApi, 'workspaces', config.param('aoc', 'workspace'));
+
+    // the node is the HSTS of the home folder of the workspace
+    logger.info('Getting node information');
+    const nodeInfo = await aocApi.read(`nodes/${workspaceInfo.home_node_id}`);
+    const folderId = workspaceInfo.home_file_id;
+
+    // AoC does not provide the transfer spec: the client builds it, with a bearer token for the node
+    // tags of the transfer spec:
+    // - `node`: mandatory, HSTS authorizes the bearer token for this access key and folder
+    // - `app`, `files`: mandatory, AoC links the transfer to the folder
+    // - `usage_id`, `xfer_retry`: optional
+    logger.info('Getting transfer spec');
+    const tSpec = {
+        direction: 'send',
+        remote_host: nodeInfo.host,
+        remote_user: 'xfer',
+        ssh_port: 33001,
+        fasp_port: 33001,
+        token: await aocApi.bearerAuthorization(`node.${nodeInfo.access_key}:user:all`),
+        cookie: generateCookie('files', userInfo.name, userInfo.email),
+        create_dir: true,
+        target_rate_kbps: 100000,
+        tags: {
+            aspera: {
+                app: 'files',
+                files: {
+                    node_id: nodeInfo.id,
+                    parentCwd: `${nodeInfo.id}:${folderId}`,
+                    files_transfer_action: 'upload_file',
+                    workspace_name: workspaceInfo.name,
+                    workspace_id: workspaceInfo.id,
+                },
+                node: {
+                    access_key: nodeInfo.access_key,
+                    file_id: folderId,
+                },
+                usage_id: `aspera.files.workspace.${workspaceInfo.id}`,
+                xfer_retry: 3600,
+            },
+        },
+    };
+    config.addSources(tSpec, 'paths');
+
+    logger.info('Uploading files');
+    await transferClient.startTransferAndWait(tSpec);
+} finally {
+    await transferClient.shutdown();
+}

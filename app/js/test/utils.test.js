@@ -5,9 +5,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { Readable } from 'node:stream';
 import { test } from 'node:test';
 
 import { Configuration, basicAuthorization, maskSecrets } from '../src/utils/configuration.js';
+import { AsCmd, decodeFields, quoteArgument, readResults } from '../src/utils/server.js';
 import { ascpLevel, readPortFile, transferSpecFromSetup } from '../src/utils/transfer_client.js';
 
 // main folder of the tests
@@ -106,3 +108,41 @@ testVectors('read_port_file', async (vector) => {
 });
 
 testVectors('transfer_spec_from_setup', (vector) => check(vector, transferSpecFromSetup, vector.response));
+
+test('quote argument', () => {
+    assert.equal(quoteArgument('a "b"\\c'), '"a \\"b\\"\\\\c"');
+});
+
+test('unsupported ascmd version', async () => {
+    await assert.rejects(AsCmd.startLocal(3), { message: 'Unsupported ascmd version: 3' });
+});
+
+test('decode fields', () => {
+    // field 1: string, field 2: integer
+    const data = Buffer.from([1, 0, 0, 0, 3, 0x61, 0x62, 0, 2, 0, 0, 0, 4, 0, 0, 1, 2]);
+    assert.deepEqual(decodeFields(data, { text: '', number: 0 }), { text: 'ab', number: 258 });
+    assert.deepEqual(decodeFields(data, { list: [], number: 0 }), { list: ['ab'], number: 258 });
+    assert.throws(() => decodeFields(data, { text: '' }), { message: 'Unexpected tag: 2' });
+    assert.throws(() => decodeFields(data, { number: 0 }), { message: 'Invalid length for tag 1: 3' });
+    assert.throws(() => decodeFields(data.subarray(0, -1), { text: '', number: 0 }), { message: 'Unexpected EOF' });
+    const size = Buffer.from([1, 0, 0, 0, 8, 0, 0, 0, 1, 0, 0, 0, 2]);
+    assert.deepEqual(decodeFields(size, { size: 0 }), { size: 2 ** 32 + 2 });
+});
+
+test('read results split in several chunks', async () => {
+    const data = Buffer.from([6, 0, 0, 0, 0, 9, 0, 0, 0, 2, 0x61, 0x62]);
+    for (let size = 1; size <= data.length; size++) {
+        const chunks = [];
+        for (let start = 0; start < data.length; start += size) {
+            chunks.push(data.subarray(start, start + size));
+        }
+        const results = await Array.fromAsync(readResults(Readable.from(chunks)));
+        assert.deepEqual(
+            results.map((result) => [result.tag, result.value.toString()]),
+            [
+                [6, ''],
+                [9, 'ab'],
+            ],
+        );
+    }
+});

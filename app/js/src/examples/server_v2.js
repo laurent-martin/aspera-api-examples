@@ -19,6 +19,8 @@ try {
 
     // `direction` is relative to the client: `send` is an upload, `receive` is a download
     const tSpec = {
+        // optional: title of the transfer
+        title: 'Sample transfer',
         direction: 'send',
         remote_host: serverUrl.hostname,
         session_initiation: {
@@ -28,6 +30,8 @@ try {
                 remote_password: config.param('server', 'password'),
             },
         },
+        // optional: cipher of the transfer
+        security: { cipher: 'aes-256' },
         assets: {
             destination_root: config.param('server', 'folder_upload'),
         },

@@ -1,6 +1,6 @@
 # JavaScript (Node.js) examples
 
-Samples use `fetch` of `undici` for REST calls, and `@grpc/grpc-js` for the Transfer Daemon:
+Samples use `fetch` of `undici` for REST calls, `@grpc/grpc-js` for the Transfer Daemon, and `ssh2` for remote commands:
 refer to [`package.json`](package.json).
 
 ## Requirements
@@ -43,3 +43,11 @@ node src/examples/faspex5.js /path/to/file
 
 Arguments are the files to transfer.
 The main folder of the repository is found from the current folder: to use another one, set the environment variable `DIR_TOP`.
+
+## Remote commands
+
+The sample `server_cmd` executes file operations with `ascmd` ([`src/utils/server.js`](src/utils/server.js)),
+first on this computer (version 1 of its protocol), then on the server (version 2):
+
+- `ascmd` must be in the `PATH` of this computer
+- section `local` of the configuration file: `file` is an existing file, and `folder` is a folder where files are created and deleted

@@ -11,6 +11,7 @@
     "@grpc/proto-loader": "^0.8.1",
     "js-yaml": "^5.6.1",
     "jsonwebtoken": "^9.0.3",
+    "ssh2": "^2.0.0",
     "undici": "^8.14.1",
     "winston": "^3.19.0"
   },
