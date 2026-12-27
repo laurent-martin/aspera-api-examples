@@ -1,101 +1,117 @@
-using Newtonsoft.Json.Linq;
+using System.Text;
+using System.Text.Encodings.Web;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
+using YamlDotNet.Serialization;
+
+namespace Utils;
 
 /// <summary>
-/// Logger of the samples, with hiding of secrets.
-/// </summary>
-class Log
-{
-    public static readonly log4net.ILog log = log4net.LogManager.GetLogger(typeof(Log));
-    // secrets in logs, case-insensitive: value of JSON keys ending with one of those words, value of "key"/"value" pairs (headers in transfer spec v2) with a key containing one of those words, and JWT assertion in form parameters
-    private static readonly Regex SECRETS_REGEX = new Regex(@"(""[^""]*(?:assertion|authorization|password|private_key|secret|token)""\s*:\s*"")[^""]+|(""key""\s*:\s*""[^""]*(?:assertion|authorization|password|private_key|secret|token)[^""]*""\s*,\s*""value""\s*:\s*"")[^""]+|(assertion=)[^&]+|(""value""\s*:\s*"")[^""]+(""\s*,\s*""key""\s*:\s*""[^""]*(?:assertion|authorization|password|private_key|secret|token)[^""]*"")", RegexOptions.IgnoreCase);
-    // set from configuration file (misc.show_secrets)
-    public static bool ShowSecrets = false;
-    /// <summary>
-    /// Hide secrets in text for logs, unless configured to show them.
-    /// </summary>
-    /// <param name="text">text that may contain secrets</param>
-    /// <returns>text with hidden secrets</returns>
-    public static string MaskSecrets(string text)
-    {
-        return ShowSecrets ? text : SECRETS_REGEX.Replace(text, "$1$2$3$4***$5");
-    }
-    /// <summary>
-    /// Log a named value: objects are displayed in JSON, and secrets are hidden.
-    /// </summary>
-    /// <param name="name">name of the value</param>
-    /// <param name="value">value to log: a string, or an object displayed in JSON</param>
-    /// <param name="level">log level, debug by default</param>
-    public static void Dump(string name, object value, log4net.Core.Level? level = null)
-    {
-        var logLevel = level ?? log4net.Core.Level.Debug;
-        if (!log.Logger.IsEnabledFor(logLevel))
-        {
-            return;
-        }
-        var text = value as string ?? Newtonsoft.Json.JsonConvert.SerializeObject(value);
-        log.Logger.Log(typeof(Log), logLevel, $"{name}: {MaskSecrets(text)}", null);
-    }
-    /// <summary>
-    /// Set up logging to the console.
-    /// </summary>
-    /// <param name="levelName"><c>debug</c>, <c>info</c>, <c>warning</c> or <c>error</c></param>
-    public static void Setup(string levelName)
-    {
-        var level = levelName switch
-        {
-            "debug" => log4net.Core.Level.Debug,
-            "info" => log4net.Core.Level.Info,
-            "warning" => log4net.Core.Level.Warn,
-            "error" => log4net.Core.Level.Error,
-            _ => throw new Exception($"Invalid log level: {levelName}"),
-        };
-        var layout = new log4net.Layout.PatternLayout("%-8level %message%newline");
-        layout.ActivateOptions();
-        var appender = new log4net.Appender.ConsoleAppender { Layout = layout, Threshold = level };
-        appender.ActivateOptions();
-        log4net.Config.BasicConfigurator.Configure(appender);
-    }
-}
-/// <summary>
-/// Configuration of the samples: parameters from the configuration file, files to transfer from the command line, and logging.
+/// Configuration of the samples.
+/// It has the parameters of the configuration file, the files to transfer from the command line, and sets up logs.
 /// </summary>
 public class Configuration
 {
-    /// <summary>
-    /// Read the configuration file, and set up logging.
-    /// </summary>
-    /// <param name="args">command line arguments: files to transfer</param>
-    public Configuration(string[] args)
+    // file with the paths of the project, relative to the main folder
+    private const string PathsFileRel = "config/paths.yaml";
+    // environment variable with the main folder of the repository, optional
+    private const string DirTopVar = "DIR_TOP";
+    // values of `misc.level` in the configuration file
+    private static readonly Dictionary<string, LogLevel> LogLevels = new()
     {
-        _fileList = args;
-        mTopFolder = FindTopFolder();
-        // read project's relative paths config file
-        using (var reader = new StreamReader(Path.Combine(mTopFolder, PATHS_FILE_REL)))
-        {
-            mPaths = new YamlDotNet.Serialization.DeserializerBuilder()
-                .WithNamingConvention(YamlDotNet.Serialization.NamingConventions.CamelCaseNamingConvention.Instance)
-                .Build().Deserialize<Dictionary<string, string>>(reader);
-        }
-        // Read configuration from configuration file
-        using (var reader = new StreamReader(GetPath("main_config")))
-        {
-            _config = new YamlDotNet.Serialization.DeserializerBuilder()
-                .WithNamingConvention(YamlDotNet.Serialization.NamingConventions.CamelCaseNamingConvention.Instance)
-                .Build().Deserialize<Dictionary<string, Dictionary<string, string>>>(reader);
-        }
-        Log.Setup(GetParam("misc", "level"));
-        Log.ShowSecrets = GetParam("misc", "show_secrets", "false") == "true";
-    }
-    /// <summary>
-    /// Get the folder for log files.
-    /// </summary>
-    /// <returns>folder for log files</returns>
-    public string LogFolder()
+        ["debug"] = LogLevel.Debug,
+        ["info"] = LogLevel.Info,
+        ["warning"] = LogLevel.Warning,
+        ["error"] = LogLevel.Error,
+    };
+    // end of the names of secrets, case-insensitive
+    private const string SecretNames =
+        "(?:assertion|authorization|api_?key|passphrase|password|private_key|secret|token)";
+    // content of a JSON string, not empty, with escaped characters
+    private const string JsonString = """(?:[^"\\]|\\.)[^"\\]*(?:\\.[^"\\]*)*""";
+    // secrets in logs: each alternative keeps the text around the secret
+    private static readonly Regex SecretsRegex = new(
+        // JSON: "password": "<secret>"
+        $"""("[^"]*{SecretNames}"\s*:\s*"){JsonString}"""
+        // JSON, header in transfer spec V2: "key": "Authorization", "value": "<secret>"
+        + $"""|("key"\s*:\s*"[^"]*{SecretNames}[^"]*"\s*,\s*"value"\s*:\s*"){JsonString}"""
+        // same, in the other order
+        + $"""|("value"\s*:\s*"){JsonString}("\s*,\s*"key"\s*:\s*"[^"]*{SecretNames}[^"]*")"""
+        // form parameters: client_secret=<secret>&
+        + $"""|({SecretNames}=)[^&\s"]+"""
+        // XML: <Secret><secret></Secret>
+        + $"""|(<\w*{SecretNames}>)[^<]+""",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant
+    );
+    // JSON in logs: do not escape characters like `+` or `é`
+    private static readonly JsonSerializerOptions LogJsonOptions = new()
     {
-        return Path.GetTempPath();
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+    };
+    // set from the configuration file (misc.show_secrets)
+    private static bool _showSecrets;
+
+    private readonly string[] _fileList;
+    private readonly string _topFolder;
+    private readonly Dictionary<string, string> _paths;
+    private readonly Dictionary<string, Dictionary<string, string?>?> _config;
+
+    /// <summary>
+    /// Read the configuration file, and set up logs.
+    /// </summary>
+    /// <param name="files">files to transfer, from the command line</param>
+    public Configuration(string[] files)
+    {
+        _fileList = files;
+        if (_fileList.Length == 0)
+        {
+            throw new ArgumentException("Missing arguments: files to transfer");
+        }
+        _topFolder = FindTopFolder();
+        var yaml = new DeserializerBuilder().Build();
+        _paths = yaml.Deserialize<Dictionary<string, string>>(
+            File.ReadAllText(Path.Combine(_topFolder, PathsFileRel)));
+        _config = yaml.Deserialize<Dictionary<string, Dictionary<string, string?>?>>(
+            File.ReadAllText(GetPath("main_config")));
+        LogFolder = Path.GetTempPath();
+        var levelName = Param("misc", "level", "info");
+        if (!LogLevels.TryGetValue(levelName, out var level))
+        {
+            throw new InvalidOperationException($"Invalid log level: {levelName}");
+        }
+        _showSecrets = ParamBool("misc", "show_secrets", false);
+        Log.Level = level;
     }
 
+    /// <summary>Folder where the transfer daemon writes its files.</summary>
+    public string LogFolder { get; }
+
+    /// <summary>
+    /// Get a parameter from the configuration file.
+    /// </summary>
+    /// <param name="section">section in the configuration file</param>
+    /// <param name="name">name of the parameter in the section</param>
+    /// <param name="defaultValue">value if the parameter is not set, else the parameter is mandatory</param>
+    /// <returns>value of the parameter</returns>
+    public string Param(string section, string name, string? defaultValue = null)
+    {
+        return _config.GetValueOrDefault(section)?.GetValueOrDefault(name)
+            ?? defaultValue
+            ?? throw new KeyNotFoundException($"Configuration parameter not found: {section}.{name}");
+    }
+
+    /// <summary>
+    /// Get a boolean parameter from the configuration file.
+    /// </summary>
+    /// <param name="section">section in the configuration file</param>
+    /// <param name="name">name of the parameter in the section</param>
+    /// <param name="defaultValue">value if the parameter is not set, else the parameter is mandatory</param>
+    /// <returns>value of the parameter</returns>
+    public bool ParamBool(string section, string name, bool? defaultValue = null)
+    {
+        return bool.Parse(Param(section, name, defaultValue?.ToString()));
+    }
 
     /// <summary>
     /// Get the path of an item of the project, from the paths file.
@@ -104,82 +120,98 @@ public class Configuration
     /// <returns>absolute path of the item, that must exist</returns>
     public string GetPath(string name)
     {
-        // Get configuration sub-path in project's root folder
-        var itemPath = Path.Combine(mTopFolder, mPaths[name]);
-        if (!File.Exists(itemPath))
+        if (!_paths.TryGetValue(name, out var relativePath))
         {
-            throw new Exception($"File not found: {itemPath}");
+            throw new KeyNotFoundException($"Path not found in {PathsFileRel}: {name}");
+        }
+        var itemPath = Path.Combine(_topFolder, relativePath);
+        if (!Path.Exists(itemPath))
+        {
+            throw new FileNotFoundException($"File not found: {itemPath}");
         }
         return itemPath;
     }
-    /// <summary>
-    /// Get a parameter from the configuration file.
-    /// </summary>
-    /// <param name="section">section in the configuration file</param>
-    /// <param name="key">name of the parameter in the section</param>
-    /// <param name="defaultValue">value if the parameter is not set, else the parameter is mandatory</param>
-    /// <returns>value of the parameter</returns>
-    public string GetParam(string section, string key, string? defaultValue = null)
-    {
-        if (!_config.ContainsKey(section) || !_config[section].ContainsKey(key))
-        {
-            if (defaultValue != null)
-            {
-                return defaultValue;
-            }
-            throw new Exception($"Configuration parameter not found: {section}.{key}");
-        }
-        return _config[section][key];
-    }
+
     /// <summary>
     /// Add the files to transfer, from the command line arguments, to the transfer spec.
     /// </summary>
-    /// <param name="aSpecObj">transfer spec to modify</param>
-    /// <param name="where">name of the file list in the transfer spec: <c>paths</c></param>
-    public void AddSources(JObject aSpecObj, string where)
+    /// <param name="tSpec">transfer spec to modify</param>
+    /// <param name="path">
+    /// path of the file list in the transfer spec: <c>paths</c> (V1) or <c>assets.paths</c> (V2)
+    /// </param>
+    public void AddSources(JsonObject tSpec, string path)
     {
-        // add file list in transfer spec
-        var paths = aSpecObj[where] as JArray ?? throw new Exception($"Invalid path in transfer spec: {where}");
-        foreach (string f in _fileList)
+        var keys = path.Split('.');
+        var node = tSpec;
+        foreach (var key in keys[..^1])
         {
-            paths.Add(new JObject { { "source", f } });
+            node = node[key] as JsonObject
+                ?? throw new InvalidOperationException($"Invalid path in transfer spec: {path}");
         }
+        node[keys[^1]] = new JsonArray([.. _fileList.Select(file => new JsonObject { ["source"] = file })]);
     }
+
     /// <summary>
-    /// Find the main folder of the repository: from environment variable <c>DIR_TOP</c> if set,
+    /// Find the main folder of the repository.
+    /// It is the environment variable <c>DIR_TOP</c> if set,
     /// else the first folder containing <c>config/paths.yaml</c>, from the current folder up.
     /// </summary>
     /// <returns>absolute path of the main folder</returns>
     private static string FindTopFolder()
     {
-        string? dirTop = Environment.GetEnvironmentVariable(DIR_TOP_VAR);
-        if (!string.IsNullOrEmpty(dirTop))
+        var topFolder = Environment.GetEnvironmentVariable(DirTopVar);
+        if (!string.IsNullOrEmpty(topFolder))
         {
-            var topFolder = Path.GetFullPath(dirTop);
+            topFolder = Path.GetFullPath(topFolder);
             if (!Directory.Exists(topFolder))
             {
-                throw new Exception($"Folder not found: {topFolder}");
+                throw new DirectoryNotFoundException($"Folder not found: {topFolder}");
             }
             return topFolder;
         }
-        for (var folder = new DirectoryInfo(Directory.GetCurrentDirectory()); folder != null; folder = folder.Parent)
+        var folder = Directory.GetCurrentDirectory();
+        while (!File.Exists(Path.Combine(folder, PathsFileRel)))
         {
-            if (File.Exists(Path.Combine(folder.FullName, PATHS_FILE_REL)))
-            {
-                return folder.FullName;
-            }
+            folder = Path.GetDirectoryName(folder) ?? throw new FileNotFoundException(
+                $"Main folder not found: run from inside the repository, or set {DirTopVar}");
         }
-        throw new Exception($"Main folder not found: run from inside the repository, or set {DIR_TOP_VAR}");
+        return folder;
     }
 
-    private string[] _fileList;
-    // general test configuration parameters
-    private Dictionary<string, Dictionary<string, string>> _config;
-    // general path structure
-    private Dictionary<string, string> mPaths;
-    private string mTopFolder;
-    // config file with sub-paths in project's root folder
-    private const string PATHS_FILE_REL = "config/paths.yaml";
-    // environment variable to set the project's root folder
-    private const string DIR_TOP_VAR = "DIR_TOP";
+    /// <summary>
+    /// Hide secrets in text for logs, unless configured to show them.
+    /// </summary>
+    /// <param name="text">text that may contain secrets</param>
+    /// <returns>text with hidden secrets</returns>
+    public static string MaskSecrets(string text)
+    {
+        return _showSecrets ? text : SecretsRegex.Replace(text, "$1$2$3$5$6***$4");
+    }
+
+    /// <summary>
+    /// Log a named value: objects are displayed in JSON, and secrets are hidden.
+    /// </summary>
+    /// <param name="name">name of the value</param>
+    /// <param name="value">value to log: a string, or an object displayed in JSON</param>
+    /// <param name="level">log level, debug by default</param>
+    public static void LogDump(string name, object value, LogLevel level = LogLevel.Debug)
+    {
+        if (level < Log.Level)
+        {
+            return;
+        }
+        var text = value as string ?? JsonSerializer.Serialize(value, LogJsonOptions);
+        Log.Write(level, $"{name}: {MaskSecrets(text)}");
+    }
+
+    /// <summary>
+    /// Create the value of an HTTP Basic Authorization header.
+    /// </summary>
+    /// <param name="username">user name</param>
+    /// <param name="password">password</param>
+    /// <returns>header value: <c>Basic &lt;base64&gt;</c></returns>
+    public static string BasicAuthorization(string username, string password)
+    {
+        return $"Basic {Convert.ToBase64String(Encoding.UTF8.GetBytes($"{username}:{password}"))}";
+    }
 }

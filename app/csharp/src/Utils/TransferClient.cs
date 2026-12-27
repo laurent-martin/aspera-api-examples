@@ -1,47 +1,59 @@
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Globalization;
+using System.Runtime.InteropServices;
+using System.Text.Json.Nodes;
+using Google.Protobuf.Reflection;
 using Grpc.Core;
 using Grpc.Net.Client;
-using Newtonsoft.Json.Linq;
-using System;
-using System.Globalization;
-using System.IO;
+using Transferd.Api;
+using Path = System.IO.Path;
+
+namespace Utils;
+
 /// <summary>
 /// Client of the Aspera Transfer Daemon (transferd): start the daemon, start transfers and wait for their end.
 /// </summary>
 public class TransferClient
 {
-    private const string ASCP_LOG_FILE = "aspera-scp-transfer.log";
+    private const string AscpLogFile = "aspera-scp-transfer.log";
     // default port of transferd if not specified in URL
-    private const int TRANSFERD_DEFAULT_PORT = 55002;
+    private const int TransferdDefaultPort = 55002;
     // max wait time for the daemon to write its port file
-    private static readonly TimeSpan STARTUP_TIMEOUT = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan StartupTimeout = TimeSpan.FromSeconds(10);
     // max wait time for the connection to the daemon
-    private static readonly TimeSpan CONNECT_TIMEOUT = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan ConnectTimeout = TimeSpan.FromSeconds(5);
     // max wait time for the daemon to stop gracefully
-    private static readonly TimeSpan SHUTDOWN_TIMEOUT = TimeSpan.FromSeconds(10);
-    private const int SIGINT = 2;
-    /// <summary>
-    /// Send a signal to a process: .NET has no API to send SIGINT.
-    /// </summary>
-    /// <param name="pid">process id</param>
-    /// <param name="sig">signal number</param>
-    /// <returns>0 on success</returns>
-    [System.Runtime.InteropServices.DllImport("libc", SetLastError = true)]
-    private static extern int kill(int pid, int sig);
+    private static readonly TimeSpan ShutdownTimeout = TimeSpan.FromSeconds(10);
+    // time between two checks of the port file
+    private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(200);
     // extension of the port file, written in `runtime_dir` with port 0: `transferd.<port>.optport`
-    private const string PORT_FILE_EXTENSION = ".optport";
-    private Configuration _config;
-    private string _serverAddress;
+    private const string PortFileExtension = ".optport";
+    // log levels of ascp in the configuration of the daemon
+    private static readonly Dictionary<string, int> AscpLevels = new()
+    {
+        ["info"] = 0,
+        ["debug"] = 1,
+        ["trace"] = 2,
+    };
+    private const int Sigint = 2;
+
+    private readonly Configuration _config;
+    private readonly string _serverAddress;
+    // port 0: the daemon chooses a free port
+    private readonly int _configuredPort;
     private int _serverPort;
-    private System.Diagnostics.Process? _daemonProcess = null;
-    private List<StreamWriter> _daemonStreams = new List<StreamWriter>();
-    private Transferd.Api.TransferService.TransferServiceClient? _daemonService = null;
-    private string _daemonName;
+    private Process? _daemonProcess;
+    // copy of the output of the daemon to files
+    private Task _daemonOutput = Task.CompletedTask;
+    private GrpcChannel? _channel;
+    private TransferService.TransferServiceClient? _transferService;
+    private readonly string _daemonName;
     // folder of the configuration, output and logs of the daemon: a new one for each start
     private string _daemonFolder = "";
     private string _daemonLog = "";
     // `runtime_dir` of the daemon, where it writes its port file: only with port 0
-    private string? _runtimeDir = null;
-
+    private string? _runtimeDir;
 
     /// <summary>
     /// Create a transfer client.
@@ -50,10 +62,11 @@ public class TransferClient
     public TransferClient(Configuration config)
     {
         _config = config;
-        var confUrl = new Uri(_config.GetParam("trsdk", "url"));
-        _serverAddress = confUrl.Host;
-        _serverPort = confUrl.Port == -1 ? TRANSFERD_DEFAULT_PORT : confUrl.Port;
-        _daemonName = Path.GetFileName(_config.GetPath("sdk_daemon"));
+        var daemonUrl = new Uri(config.Param("trsdk", "url"));
+        _serverAddress = daemonUrl.Host;
+        _configuredPort = daemonUrl.Port != -1 ? daemonUrl.Port : TransferdDefaultPort;
+        _serverPort = _configuredPort;
+        _daemonName = Path.GetFileName(config.GetPath("sdk_daemon"));
     }
 
     /// <summary>
@@ -61,78 +74,74 @@ public class TransferClient
     /// See: https://developer.ibm.com/apis/catalog/aspera--aspera-transfer-sdk/Configuration%20File
     /// </summary>
     /// <param name="confFile">path of the configuration file</param>
-    public void CreateConfigFile(string confFile)
+    private void CreateConfigFile(string confFile)
     {
-        var configInfo = JObject.FromObject(new
+        var configInfo = new JsonObject
         {
-            address = _serverAddress,
-            port = _serverPort,
-            log_directory = _daemonFolder,
-            log_level = _config.GetParam("trsdk", "level"),
-            fasp_runtime = new
+            ["address"] = _serverAddress,
+            ["port"] = _configuredPort,
+            ["log_directory"] = _daemonFolder,
+            ["log_level"] = _config.Param("trsdk", "level"),
+            ["fasp_runtime"] = new JsonObject
             {
-                use_embedded = true,
-                log = new
+                ["use_embedded"] = true,
+                ["log"] = new JsonObject
                 {
-                    dir = _daemonFolder,
-                    level = AscpLevel(_config.GetParam("trsdk", "ascp_level")),
+                    ["dir"] = _daemonFolder,
+                    ["level"] = AscpLevel(_config.Param("trsdk", "ascp_level")),
                 },
             },
-        });
+        };
         if (_runtimeDir != null)
         {
             configInfo["runtime_dir"] = _runtimeDir;
         }
-        File.WriteAllText(confFile, Newtonsoft.Json.JsonConvert.SerializeObject(configInfo));
+        File.WriteAllText(confFile, configInfo.ToJsonString());
     }
 
     /// <summary>
     /// Start the daemon, with its configuration, output and logs in a new folder of the log folder.
     /// </summary>
-    public void StartDaemon()
+    private async Task StartDaemonAsync()
     {
-        var daemonPath = _config.GetPath("sdk_daemon");
         // samples run at the same time do not share files
-        _daemonFolder = Path.Combine(_config.LogFolder(), _daemonName + "." + Guid.NewGuid());
+        _daemonFolder = Path.Combine(_config.LogFolder, $"{_daemonName}.{Path.GetRandomFileName()}");
         CreatePrivateFolder(_daemonFolder);
         var fileBase = Path.Combine(_daemonFolder, _daemonName);
-        var confFile = fileBase + ".conf";
-        var outFile = fileBase + ".out";
-        var errFile = fileBase + ".err";
-        _daemonLog = fileBase + ".log";
-        if (_serverPort == 0)
+        var confFile = $"{fileBase}.conf";
+        var outFile = $"{fileBase}.out";
+        var errFile = $"{fileBase}.err";
+        _daemonLog = $"{fileBase}.log";
+        if (_configuredPort == 0)
         {
             // the daemon writes its port file in this folder: of this daemon only, readable only by the user
             _runtimeDir = Path.Combine(_daemonFolder, "run");
             CreatePrivateFolder(_runtimeDir);
         }
-        var exec_args = $"--config {confFile}";
-        Log.Dump("Daemon command", $"{daemonPath} {exec_args}");
-        Log.Dump("Daemon out", outFile);
-        Log.Dump("Daemon err", errFile);
-        Log.Dump("Daemon log", _daemonLog);
-        Log.Dump("Ascp log", Path.Combine(_daemonFolder, ASCP_LOG_FILE));
+        string[] command = [_config.GetPath("sdk_daemon"), "--config", confFile];
+        Configuration.LogDump("Daemon command", string.Join(' ', command));
+        Configuration.LogDump("Daemon out", outFile);
+        Configuration.LogDump("Daemon err", errFile);
+        Configuration.LogDump("Daemon log", _daemonLog);
+        Configuration.LogDump("Ascp log", Path.Combine(_daemonFolder, AscpLogFile));
         CreateConfigFile(confFile);
-        Log.log.Info("Starting daemon");
-        _daemonProcess = new System.Diagnostics.Process
+        Log.Info("Starting daemon");
+        try
         {
-            StartInfo = new System.Diagnostics.ProcessStartInfo
+            _daemonProcess = Process.Start(new ProcessStartInfo(command[0], command[1..])
             {
-                FileName = daemonPath,
-                Arguments = exec_args,
-                RedirectStandardInput = true,
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-            }
-        };
-        _daemonProcess.OutputDataReceived += captureStream(outFile);
-        _daemonProcess.ErrorDataReceived += captureStream(errFile);
-        _daemonProcess.Start();
-        _daemonProcess.BeginOutputReadLine();
-        _daemonProcess.BeginErrorReadLine();
-        WaitDaemonListening();
+            })!;
+        }
+        catch (Win32Exception e)
+        {
+            throw new InvalidOperationException($"Failed to start daemon: {e.Message}", e);
+        }
+        _daemonOutput = Task.WhenAll(
+            SaveOutputAsync(_daemonProcess.StandardOutput, outFile),
+            SaveOutputAsync(_daemonProcess.StandardError, errFile));
+        await WaitDaemonListeningAsync();
     }
 
     /// <summary>
@@ -140,69 +149,216 @@ public class TransferClient
     /// With port 0, the daemon writes its port in a file of its <c>runtime_dir</c> once it listens.
     /// This requires transferd 1.1.7 or later.
     /// </summary>
-    private void WaitDaemonListening()
+    private async Task WaitDaemonListeningAsync()
     {
-        var daemonProcess = _daemonProcess ?? throw new InvalidOperationException("Daemon not started");
-        var deadline = DateTime.UtcNow + STARTUP_TIMEOUT;
+        // fixed port: readiness is checked on connection
+        if (_runtimeDir == null)
+        {
+            return;
+        }
+        var elapsed = Stopwatch.StartNew();
         while (true)
         {
-            if (daemonProcess.HasExited)
-            {
-                daemonProcess.WaitForExit();
-                _daemonProcess = null;
-                throw new Exception($"Daemon exited with code {daemonProcess.ExitCode}, see log: {_daemonLog}");
-            }
-            // fixed port: readiness is checked on connection
-            if (_runtimeDir == null)
-            {
-                return;
-            }
-            int? port = ReadPortFile(_runtimeDir);
-            if (port.HasValue)
+            CheckDaemonRunning();
+            var port = ReadPortFile(_runtimeDir);
+            if (port != null)
             {
                 _serverPort = port.Value;
                 return;
             }
-            if (DateTime.UtcNow > deadline)
+            if (elapsed.Elapsed > StartupTimeout)
             {
-                throw new Exception($"Port file not found in {_runtimeDir}: transferd 1.1.7 or later is required");
+                throw new TimeoutException(
+                    $"Port file not found in {_runtimeDir}: transferd 1.1.7 or later is required");
             }
-            Thread.Sleep(200);
+            await Task.Delay(PollInterval);
         }
     }
 
     /// <summary>
-    /// Read the port of the daemon in its port file <c>transferd.&lt;port&gt;.optport</c>, in its <c>runtime_dir</c>.
-    /// The daemon creates the file, then writes the port: an empty file is not ready yet.
+    /// Throw an exception if the daemon exited.
     /// </summary>
-    /// <param name="runtimeDir"><c>runtime_dir</c> of the daemon</param>
-    /// <returns>port, or null if not written (yet)</returns>
-    private static int? ReadPortFile(string runtimeDir)
+    private void CheckDaemonRunning()
     {
-        var portFiles = Directory.GetFiles(runtimeDir, "*" + PORT_FILE_EXTENSION);
-        if (portFiles.Length == 0)
+        if (_daemonProcess is { HasExited: true })
         {
-            return null;
+            var exitCode = _daemonProcess.ExitCode;
+            _daemonProcess.Dispose();
+            _daemonProcess = null;
+            throw new InvalidOperationException($"Daemon exited with code {exitCode}, see log: {_daemonLog}");
         }
-        if (portFiles.Length > 1)
+    }
+
+    /// <summary>
+    /// Connect to the daemon, and check that it answers.
+    /// </summary>
+    private async Task ConnectToDaemonAsync()
+    {
+        var channelAddress = $"{_serverAddress}:{_serverPort}";
+        _channel = GrpcChannel.ForAddress($"http://{channelAddress}");
+        var service = new TransferService.TransferServiceClient(_channel);
+        try
         {
-            throw new Exception($"Several port files in {runtimeDir}");
+            var options = new CallOptions(deadline: DateTime.UtcNow + ConnectTimeout).WithWaitForReady();
+            await service.GetInfoAsync(new InstanceInfoRequest(), options);
         }
-        string content;
-        // the file is written by the daemon
-        using (var reader = new StreamReader(new FileStream(portFiles[0], FileMode.Open, FileAccess.Read, FileShare.ReadWrite)))
+        catch (RpcException e)
         {
-            content = reader.ReadToEnd();
+            CheckDaemonRunning();
+            throw new InvalidOperationException($"Failed to connect to daemon: {channelAddress}", e);
         }
-        if (content.Length == 0)
+        // with a fixed port, another daemon may already use the port: then ours exited
+        CheckDaemonRunning();
+        _transferService = service;
+        Log.Info($"Connected to daemon: {channelAddress}");
+    }
+
+    /// <summary>
+    /// Start the daemon and connect to it, if not already done.
+    /// </summary>
+    public async Task StartupAsync()
+    {
+        if (_transferService != null)
         {
-            return null;
+            return;
         }
-        if (!content.All(char.IsAsciiDigit))
+        try
         {
-            throw new Exception($"No port in file {portFiles[0]}");
+            await StartDaemonAsync();
+            await ConnectToDaemonAsync();
         }
-        return int.Parse(content, CultureInfo.InvariantCulture);
+        catch
+        {
+            // do not leave the daemon running
+            await ShutdownAsync();
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Stop the daemon, if it was started, and delete its <c>runtime_dir</c>.
+    /// A killed daemon does not delete its port file.
+    /// </summary>
+    public async Task ShutdownAsync()
+    {
+        _transferService = null;
+        _channel?.Dispose();
+        _channel = null;
+        if (_daemonProcess != null)
+        {
+            Log.Info("Stopping daemon");
+            await StopProcessAsync(_daemonProcess);
+            _daemonProcess.Dispose();
+            _daemonProcess = null;
+        }
+        // the output is complete once the daemon exited
+        await _daemonOutput;
+        if (_runtimeDir != null)
+        {
+            Directory.Delete(_runtimeDir, recursive: true);
+            _runtimeDir = null;
+        }
+    }
+
+    /// <summary>
+    /// Start the daemon if needed, start a transfer, and wait for its end.
+    /// </summary>
+    /// <param name="transferSpec">transfer spec</param>
+    public async Task StartTransferAndWaitAsync(JsonObject transferSpec)
+    {
+        await StartupAsync();
+        Configuration.LogDump("Transfer spec", transferSpec);
+        var transferRequest = new TransferRequest
+        {
+            TransferType = TransferType.FileRegular,
+            Config = new TransferConfig(),
+            TransferSpec = transferSpec.ToJsonString(),
+        };
+        // start the transfer: the daemon sends an event on each change, until the end of the transfer
+        // `using`: stop monitoring at the end, if the stream is still open
+        using var call = _transferService!.StartTransferWithMonitor(transferRequest);
+        try
+        {
+            await foreach (var transferEvent in call.ResponseStream.ReadAllAsync())
+            {
+                var status = transferEvent.Status;
+                LogStatus(status, transferEvent.TransferInfo?.AverageRateKbps ?? 0);
+                CheckStatus(transferEvent);
+                if (status == TransferStatus.Completed)
+                {
+                    return;
+                }
+            }
+        }
+        catch (RpcException e)
+        {
+            throw new InvalidOperationException($"Transfer monitoring failed: {e.Status.Detail}", e);
+        }
+        throw new InvalidOperationException("Transfer monitoring ended before transfer completion");
+    }
+
+    /// <summary>
+    /// Throw an exception if the transfer status is failed, canceled or unknown.
+    /// </summary>
+    /// <param name="transferEvent">event of the transfer</param>
+    private static void CheckStatus(TransferResponse transferEvent)
+    {
+        if (transferEvent.Status is TransferStatus.Failed or TransferStatus.Canceled)
+        {
+            throw new InvalidOperationException($"Transfer failed: {ErrorDescription(transferEvent)}");
+        }
+        if (transferEvent.Status == TransferStatus.UnknownStatus)
+        {
+            throw new InvalidOperationException($"Transfer status unknown: {ErrorDescription(transferEvent)}");
+        }
+    }
+
+    /// <summary>
+    /// Stop the daemon: send SIGINT, and kill it if it does not stop in time.
+    /// transferd stops cleanly on SIGINT (not on SIGTERM).
+    /// Windows has no SIGINT for child processes: the process is terminated.
+    /// </summary>
+    /// <param name="process">daemon process</param>
+    private static async Task StopProcessAsync(Process process)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            process.Kill();
+        }
+        else
+        {
+            _ = SendSignal(process.Id, Sigint);
+        }
+        try
+        {
+            await process.WaitForExitAsync().WaitAsync(ShutdownTimeout);
+        }
+        catch (TimeoutException)
+        {
+            Log.Warning("Daemon did not stop, killing it");
+            process.Kill();
+            await process.WaitForExitAsync();
+        }
+    }
+
+    /// <summary>
+    /// Send a signal to a process: .NET has no API to send SIGINT.
+    /// </summary>
+    /// <param name="pid">process id</param>
+    /// <param name="signal">signal number</param>
+    /// <returns>0 on success</returns>
+    [DllImport("libc", EntryPoint = "kill")]
+    private static extern int SendSignal(int pid, int signal);
+
+    /// <summary>
+    /// Copy an output of the daemon to a file, until the daemon exits: .NET cannot redirect it to a file.
+    /// </summary>
+    /// <param name="output">output of the daemon</param>
+    /// <param name="path">path of the file</param>
+    private static async Task SaveOutputAsync(StreamReader output, string path)
+    {
+        await using var file = File.Create(path);
+        await output.BaseStream.CopyToAsync(file);
     }
 
     /// <summary>
@@ -217,99 +373,8 @@ public class TransferClient
         }
         else
         {
-            Directory.CreateDirectory(folder, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-        }
-    }
-
-    /// <summary>
-    /// Connect to the daemon.
-    /// </summary>
-    public void ConnectToDaemon()
-    {
-        AppContext.SetSwitch("System.Net.Http.SocketsHttpHandler.Http2UnencryptedSupport", true);
-        var address = $"{_serverAddress}:{_serverPort}";
-        var daemonService = new Transferd.Api.TransferService.TransferServiceClient(GrpcChannel.ForAddress($"http://{address}"));
-        // retry until the daemon listens
-        var deadline = DateTime.UtcNow + CONNECT_TIMEOUT;
-        while (true)
-        {
-            try
-            {
-                daemonService.GetAPIVersion(new Transferd.Api.APIVersionRequest());
-                break;
-            }
-            catch (Grpc.Core.RpcException e) when (e.StatusCode == Grpc.Core.StatusCode.Unavailable)
-            {
-                if (DateTime.UtcNow > deadline)
-                {
-                    throw new Exception($"Failed to connect to daemon: {address}");
-                }
-                Thread.Sleep(200);
-            }
-        }
-        _daemonService = daemonService;
-        Log.log.Info($"Connected to daemon: {address}");
-    }
-    /// <summary>
-    /// Get the client of the daemon API, once connected.
-    /// </summary>
-    /// <returns>client of the daemon API</returns>
-    private Transferd.Api.TransferService.TransferServiceClient DaemonService()
-    {
-        return _daemonService ?? throw new InvalidOperationException("Not connected to daemon");
-    }
-    /// <summary>
-    /// Start the daemon and connect to it, if not already done.
-    /// </summary>
-    public void Startup()
-    {
-        if (_daemonService == null)
-        {
-            StartDaemon();
-            ConnectToDaemon();
-        }
-    }
-    /// <summary>
-    /// Stop the daemon, if it was started: send SIGINT, and kill it if it does not stop in time.
-    /// Then delete its <c>runtime_dir</c>: a killed daemon does not delete its port file.
-    /// transferd stops cleanly on SIGINT (not on SIGTERM).
-    /// Windows has no SIGINT for child processes: the process is terminated.
-    /// </summary>
-    public void Shutdown()
-    {
-        _daemonService = null;
-        // Shutdown transfer manager daemon, if needed
-        if (_daemonProcess != null)
-        {
-            Log.log.Info("Stopping daemon");
-            // transferd stops cleanly on SIGINT (not on SIGTERM); Windows has no SIGINT for child processes
-            if (OperatingSystem.IsWindows())
-            {
-                _daemonProcess.Kill();
-            }
-            else
-            {
-                kill(_daemonProcess.Id, SIGINT);
-            }
-            if (!_daemonProcess.WaitForExit(SHUTDOWN_TIMEOUT))
-            {
-                Log.log.Warn("Daemon did not stop, killing it");
-                _daemonProcess.Kill();
-                _daemonProcess.WaitForExit();
-            }
-            _daemonProcess = null;
-            foreach (var stream in _daemonStreams)
-            {
-                stream.Close();
-            }
-        }
-        if (_runtimeDir != null)
-        {
-            if (Directory.Exists(_runtimeDir))
-            {
-                Directory.Delete(_runtimeDir, true);
-            }
-            _runtimeDir = null;
+            Directory.CreateDirectory(
+                folder, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         }
     }
 
@@ -318,109 +383,96 @@ public class TransferClient
     /// </summary>
     /// <param name="status">transfer status</param>
     /// <param name="averageRateKbps">average rate in kilobits per second</param>
-    private static void LogStatus(Transferd.Api.TransferStatus status, long averageRateKbps)
+    private static void LogStatus(TransferStatus status, long averageRateKbps)
     {
-        // same name as in proto file, e.g. RUNNING
-        var name = status.ToString().ToUpperInvariant();
-        if (status == Transferd.Api.TransferStatus.Running)
-        {
-            Log.log.Info($"Transfer: {name} {(averageRateKbps / 1000.0).ToString("F1", CultureInfo.InvariantCulture)} Mbps");
-        }
-        else
-        {
-            Log.log.Info($"Transfer: {name}");
-        }
+        var rate = status == TransferStatus.Running
+            ? string.Create(CultureInfo.InvariantCulture, $" {averageRateKbps / 1000.0:F1} Mbps")
+            : "";
+        // name in the proto file, e.g. UNKNOWN_STATUS: the C# name is UnknownStatus
+        var statusName = TransferdReflection.Descriptor.FindTypeByName<EnumDescriptor>(nameof(TransferStatus))
+            .FindValueByNumber((int)status).Name;
+        Log.Info($"Transfer: {statusName}{rate}");
     }
 
     /// <summary>
-    /// Throw an exception if the transfer status is failed, canceled or unknown.
+    /// Get the first non-empty error description in an event.
+    /// <c>error</c> is empty on session errors: the cause is in session or transfer information.
     /// </summary>
-    /// <param name="status">transfer status</param>
-    /// <param name="descriptions">error descriptions: the first non-empty one is used</param>
-    private static void ThrowOnError(Transferd.Api.TransferStatus status, params string?[] descriptions)
+    /// <param name="transferEvent">event of the transfer</param>
+    /// <returns>error description, or <c>unknown error</c></returns>
+    private static string ErrorDescription(TransferResponse transferEvent)
     {
-        var description = descriptions.Select(text => text?.Trim()).FirstOrDefault(text => !string.IsNullOrEmpty(text)) ?? "unknown error";
-        if (status == Transferd.Api.TransferStatus.Failed || status == Transferd.Api.TransferStatus.Canceled)
-        {
-            throw new Exception($"Transfer failed: {description}");
-        }
-        if (status == Transferd.Api.TransferStatus.UnknownStatus)
-        {
-            throw new Exception($"Transfer status unknown: {description}");
-        }
+        string?[] texts =
+        [
+            transferEvent.Error?.Description,
+            transferEvent.SessionInfo?.ErrorDesc,
+            transferEvent.TransferInfo?.ErrorDescription,
+        ];
+        return texts.FirstOrDefault(text => !string.IsNullOrWhiteSpace(text))?.Trim() ?? "unknown error";
     }
 
     /// <summary>
-    /// Start the daemon if needed, start a transfer, and wait for its end.
+    /// Get the transfer spec from the response of the Node API (<c>upload_setup</c>), and throw an exception on error.
+    /// The Node API may return an error in the response data, or an empty object, instead of an HTTP error.
     /// </summary>
-    /// <param name="aSpecObj">transfer spec</param>
-    public void StartTransferAndWait(JObject aSpecObj)
+    /// <param name="responseData">response data, for a single transfer request</param>
+    /// <returns>transfer spec</returns>
+    public static JsonObject TransferSpecFromSetup(JsonNode? responseData)
     {
-        Startup();
-        var tsJson = Newtonsoft.Json.JsonConvert.SerializeObject(aSpecObj);
-        Log.Dump("Transfer spec", tsJson);
-        var transferRequest = new Transferd.Api.TransferRequest
+        var result = (responseData?["transfer_specs"] as JsonArray)?.FirstOrDefault();
+        var error = responseData?["error"] ?? result?["error"];
+        if (error != null)
         {
-            TransferType = Transferd.Api.TransferType.FileRegular,
-            Config = new Transferd.Api.TransferConfig(),
-            TransferSpec = tsJson,
-        };
-        // start the transfer: the daemon sends an event on each change, until the end of the transfer
-        // disposing the call stops monitoring, if the stream is still open
-        using var call = DaemonService().StartTransferWithMonitor(transferRequest);
-        foreach (var transferEvent in call.ResponseStream.ReadAllAsync().ToBlockingEnumerable())
-        {
-            var status = transferEvent.Status;
-            LogStatus(status, transferEvent.TransferInfo?.AverageRateKbps ?? 0);
-            // `error` is empty on session errors: the cause is in session or transfer information
-            ThrowOnError(status, transferEvent.Error?.Description, transferEvent.SessionInfo?.ErrorDesc, transferEvent.TransferInfo?.ErrorDescription);
-            if (status == Transferd.Api.TransferStatus.Completed)
-            {
-                return;
-            }
+            throw new InvalidOperationException($"Node API error: {error["user_message"]}");
         }
-        throw new Exception("Transfer monitoring ended before transfer completion");
+        return result?["transfer_spec"] as JsonObject
+            ?? throw new InvalidOperationException("No transfer spec in Node API response");
     }
+
     /// <summary>
-    /// Capture an output of the daemon to a file.
+    /// Read the port of the daemon in its port file <c>transferd.&lt;port&gt;.optport</c>, in its <c>runtime_dir</c>.
+    /// The daemon creates the file, then writes the port: an empty file is not ready yet.
     /// </summary>
-    /// <param name="logFile">path of the file</param>
-    /// <returns>handler of the output</returns>
-    public System.Diagnostics.DataReceivedEventHandler captureStream(string logFile)
+    /// <param name="runtimeDir"><c>runtime_dir</c> of the daemon</param>
+    /// <returns>port, or none if not written (yet)</returns>
+    public static int? ReadPortFile(string runtimeDir)
     {
-        var logStream = new StreamWriter(new FileStream(logFile, FileMode.Append, FileAccess.Write));
-        _daemonStreams.Add(logStream);
-        return new System.Diagnostics.DataReceivedEventHandler(
-            (sender, e) =>
-            {
-                if (!String.IsNullOrEmpty(e.Data))
-                {
-                    logStream.WriteLine(e.Data);
-                }
-            });
+        var portFiles = Directory.GetFiles(runtimeDir, $"*{PortFileExtension}");
+        if (portFiles.Length == 0)
+        {
+            return null;
+        }
+        if (portFiles.Length > 1)
+        {
+            throw new InvalidOperationException($"Several port files in {runtimeDir}");
+        }
+        // the daemon may have the file open for writing
+        using var file = new FileStream(portFiles[0], FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        using var reader = new StreamReader(file);
+        var content = reader.ReadToEnd();
+        if (content.Length == 0)
+        {
+            return null;
+        }
+        // only digits
+        if (!int.TryParse(content, NumberStyles.None, CultureInfo.InvariantCulture, out var port))
+        {
+            throw new InvalidOperationException($"No port in file {portFiles[0]}");
+        }
+        return port;
     }
+
     /// <summary>
     /// Convert the log level of ascp from name to number.
     /// </summary>
     /// <param name="level"><c>info</c>, <c>debug</c> or <c>trace</c></param>
     /// <returns>0, 1 or 2</returns>
-    private static int AscpLevel(string level)
+    public static int AscpLevel(string level)
     {
-        if (level == "info")
+        if (!AscpLevels.TryGetValue(level, out var number))
         {
-            return 0;
+            throw new ArgumentException($"Invalid ascp level: {level}");
         }
-        else if (level == "debug")
-        {
-            return 1;
-        }
-        else if (level == "trace")
-        {
-            return 2;
-        }
-        else
-        {
-            throw new ArgumentException("Invalid ascp_level: " + level);
-        }
+        return number;
     }
 }

@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- unit tests of the helper classes: common properties are in Directory.Build.props -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <!-- no documentation required on the tests: their name describes them -->
+    <NoWarn>$(NoWarn);CS1591</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../csharp.csproj" />
+    <PackageReference Include="xunit.v3" />
+  </ItemGroup>
+
+</Project>

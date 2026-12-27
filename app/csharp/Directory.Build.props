@@ -1,0 +1,17 @@
+<Project>
+  <!-- properties of both projects: samples and unit tests -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <!-- if .NET 10 is not installed, run on a later major version of the runtime -->
+    <RollForward>Major</RollForward>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <!-- code analysis: warnings are errors in `make lint` -->
+    <AnalysisLevel>latest-recommended</AnalysisLevel>
+    <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
+    <!-- required to find unused `using` directives (IDE0005) -->
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <!-- reproducible restore: resolved versions are recorded in packages.lock.json -->
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+  </PropertyGroup>
+</Project>

@@ -1,43 +1,51 @@
-using Newtonsoft.Json.Linq;
+using System.Text.Json.Nodes;
+using Utils;
+
+namespace Examples;
 
 /// <summary>
-/// Sample: upload files with HSTS with SSH credentials.
+/// HSTS: upload files with SSH credentials, and a transfer spec V1.
 /// </summary>
-class Server : SampleInterface
+internal static class Server
 {
+    // port of SSH on an HSTS, if not specified in the URL
+    private const int SshDefaultPort = 33001;
+
     /// <summary>
     /// Execute the sample.
     /// </summary>
-    /// <param name="args">files to transfer</param>
-    public void start(string[] args)
+    /// <param name="files">files to transfer</param>
+    public static async Task RunAsync(string[] files)
     {
-        var config = new Configuration(args);
-        var transfer_client = new TransferClient(config);
+        var config = new Configuration(files);
+        var transferClient = new TransferClient(config);
+
         try
         {
-            var fasp_url = new Uri(config.GetParam("server", "url"));
-            if (fasp_url.Scheme != "ssh")
+            var serverUrl = new Uri(config.Param("server", "url"));
+            if (serverUrl.Scheme != "ssh")
             {
-                throw new Exception($"Expecting SSH URL: {fasp_url}");
+                throw new InvalidOperationException($"Expecting SSH URL: {serverUrl.OriginalString}");
             }
-            var t_spec = new JObject{
-                {"title", "server upload V1"},
-                {"remote_host", fasp_url.Host},
-                {"ssh_port", fasp_url.Port},
-                {"remote_user", config.GetParam("server","username")},
-                {"remote_password", config.GetParam("server","password")},
-                {"direction", "send"},
-                {"destination_root", config.GetParam("server","folder_upload")},
-                {"paths", new JArray()},
+
+            // `direction` is relative to the client: `send` is an upload, `receive` is a download
+            var tSpec = new JsonObject
+            {
+                ["direction"] = "send",
+                ["remote_host"] = serverUrl.Host,
+                ["ssh_port"] = serverUrl.Port != -1 ? serverUrl.Port : SshDefaultPort,
+                ["remote_user"] = config.Param("server", "username"),
+                ["remote_password"] = config.Param("server", "password"),
+                ["destination_root"] = config.Param("server", "folder_upload"),
             };
-            // add file list in transfer spec
-            config.AddSources(t_spec, "paths");
-            Log.log.Info("Uploading files");
-            transfer_client.StartTransferAndWait(t_spec);
+            config.AddSources(tSpec, "paths");
+
+            Log.Info("Uploading files");
+            await transferClient.StartTransferAndWaitAsync(tSpec);
         }
         finally
         {
-            transfer_client.Shutdown();
+            await transferClient.ShutdownAsync();
         }
     }
 }

@@ -1,76 +1,84 @@
-using Newtonsoft.Json.Linq;
-using StringDict = System.Collections.Generic.Dictionary<string, string>;
+using System.Text.Json.Nodes;
+using Utils;
+
+namespace Examples;
 
 /// <summary>
-/// Sample: upload files with Faspex 5.
+/// Faspex: send a package with local files to myself.
 /// </summary>
-class Faspex5 : SampleInterface
+internal static class Faspex5
 {
-    // base path for v5 api
-    const string F5_API_PATH_V5 = "/api/v5";
-    // path for oauth2 token generation
-    const string F5_API_PATH_TOKEN = "/auth/token";
-
-    const string package_name = "Sample package";
-    int transfer_sessions = 1;
+    // paths below the URL of Faspex
+    private const string FaspexApiPath = "/api/v5";
+    private const string FaspexTokenPath = "/auth/token";
+    private const string PackageName = "Sample package";
+    // number of parallel transfer sessions (typically, 1)
+    private static readonly int TransferSessions = 1;
+    // files of at least this size, in bytes, are split between sessions
+    private const int MultiSessionThreshold = 500000;
 
     /// <summary>
     /// Execute the sample.
     /// </summary>
-    /// <param name="args">files to transfer</param>
-    public void start(string[] args)
+    /// <param name="files">files to transfer</param>
+    public static async Task RunAsync(string[] files)
     {
-        var config = new Configuration(args);
-        var transfer_client = new TransferClient(config);
+        var config = new Configuration(files);
+        var transferClient = new TransferClient(config);
+
         try
         {
-            var f5_api = new Rest($"{config.GetParam("faspex5", "url")}{F5_API_PATH_V5}");
-            f5_api.setVerify(bool.Parse(config.GetParam("faspex5", "verify", "true")));
-            f5_api.setAuthBearer(new StringDict{
-                {"token_url",$"{config.GetParam("faspex5", "url")}{F5_API_PATH_TOKEN}"},
-                {"key_pem_path",config.GetParam("faspex5","private_key")},
-                {"client_id",config.GetParam("faspex5","client_id")},
-                {"client_secret",config.GetParam("faspex5","client_secret")},
-                {"iss",config.GetParam("faspex5","client_id")},
-                {"aud",config.GetParam("faspex5","client_id")},
-                {"sub","user:"+config.GetParam("faspex5","username")},
-            });
-            f5_api.setDefaultScope("user:all");
-
-            Log.log.Info("Getting user preferences");
-            f5_api.read("account/preferences");
-            // Faspex 5 package creation information
-            var package_creation = new JObject{
-                {"title",package_name},
-                {"recipients",new JArray{new JObject{{"name",config.GetParam("faspex5","username")}}}}, // send to myself (for test)
-            };
-            // create a new package with Faspex 5 API (this allocates a reception folder on package storage)
-            Log.log.Info("Creating package");
-            var package_info = f5_api.create("packages", package_creation);
-            // build payload to specify files to send
-            var files_to_send = new JObject { { "paths", new JArray() } };
-            // add file list in transfer spec
-            config.AddSources(files_to_send, "paths");
-            Log.log.Info("Getting transfer spec");
-            // transfer_type=connect: transfer spec for a web client, also usable by the Transfer SDK
-            var t_spec = f5_api.create($"packages/{package_info["id"]}/transfer_spec/upload?transfer_type=connect", files_to_send);
-            // optional: multi session
-            if (transfer_sessions != 1)
+            var faspexUrl = config.Param("faspex5", "url");
+            using var faspexApi = new Rest($"{faspexUrl}{FaspexApiPath}");
+            faspexApi.SetVerify(config.ParamBool("faspex5", "verify", true));
+            faspexApi.SetAuthBearer(new Dictionary<string, string>
             {
-                t_spec["multi_session"] = transfer_sessions;
-                t_spec["multi_session_threshold"] = 500000;
+                ["token_url"] = $"{faspexUrl}{FaspexTokenPath}",
+                ["key_pem_path"] = config.Param("faspex5", "private_key"),
+                ["client_id"] = config.Param("faspex5", "client_id"),
+                ["client_secret"] = config.Param("faspex5", "client_secret"),
+                ["iss"] = config.Param("faspex5", "client_id"),
+                ["aud"] = config.Param("faspex5", "client_id"),
+                ["sub"] = $"user:{config.Param("faspex5", "username")}",
+            });
+            // the scope `user:all`, and the read of the user preferences, are specific to the C# sample
+            await faspexApi.SetDefaultScopeAsync("user:all");
+
+            Log.Info("Getting user preferences");
+            await faspexApi.ReadAsync("account/preferences");
+
+            // this allocates a folder for the package on the storage
+            // the type of a recipient is `user` by default: see faspex5_remote for a shared inbox
+            Log.Info("Creating package");
+            var packageInfo = (await faspexApi.CreateAsync("packages", new JsonObject
+            {
+                ["title"] = PackageName,
+                ["recipients"] = new JsonArray(new JsonObject { ["name"] = config.Param("faspex5", "username") }),
+            }))!;
+
+            Log.Info("Getting transfer spec");
+            var uploadRequest = new JsonObject();
+            config.AddSources(uploadRequest, "paths");
+            // transfer_type=connect: transfer spec for a web client, also usable by the Transfer Daemon
+            var tSpec = (JsonObject)(await faspexApi.CreateAsync(
+                $"packages/{packageInfo["id"]}/transfer_spec/upload",
+                uploadRequest,
+                new Dictionary<string, string> { ["transfer_type"] = "connect" }))!;
+            // not used by the Transfer Daemon
+            tSpec.Remove("authentication");
+            if (TransferSessions != 1)
+            {
+                tSpec["multi_session"] = TransferSessions;
+                tSpec["multi_session_threshold"] = MultiSessionThreshold;
             }
-            // add file list in transfer spec
-            t_spec["paths"] = files_to_send["paths"];
-            // remove `authentication`: not used by the Transfer SDK
-            ((JObject)t_spec).Remove("authentication");
-            // Finally send files to package folder on server
-            Log.log.Info("Uploading files");
-            transfer_client.StartTransferAndWait((JObject)t_spec);
+            config.AddSources(tSpec, "paths");
+
+            Log.Info("Uploading files");
+            await transferClient.StartTransferAndWaitAsync(tSpec);
         }
         finally
         {
-            transfer_client.Shutdown();
+            await transferClient.ShutdownAsync();
         }
     }
 }

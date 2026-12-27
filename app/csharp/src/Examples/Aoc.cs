@@ -1,158 +1,174 @@
-// Laurent Martin IBM Aspera 2018
-// Aspera on Cloud
-// Send a package to shared inbox (name in config file) in given workspace (name in config file)
-using Newtonsoft.Json.Linq;
-using StringDict = System.Collections.Generic.Dictionary<string, string>;
+using System.Text;
+using System.Text.Json.Nodes;
+using Utils;
+
+namespace Examples;
 
 /// <summary>
-/// Sample: upload files with Aspera on Cloud.
+/// Aspera on Cloud (AoC): send a package with local files to a shared inbox of a workspace.
 /// </summary>
-class Aoc : SampleInterface
+internal static class Aoc
 {
-    // AoC API base URL: https://developer.ibm.com/apis/catalog?search=%22aspera%20on%20cloud%20api%22
-    const string AOC_API_V1_BASE_URL = "https://api.ibmaspera.com/api/v1";
-    const string AOC_OAUTH_AUDIENCE = "https://api.asperafiles.com/api/v1/oauth2/token";
-    // name of package to send
-    const string package_name = "sample package C#";
+    // API of AoC: https://developer.ibm.com/apis/catalog?search=%22aspera%20on%20cloud%20api%22
+    private const string AocApiUrl = "https://api.ibmaspera.com/api/v1";
+    private const string AocTokenAudience = "https://api.asperafiles.com/api/v1/oauth2/token";
+    private const string PackageName = "Sample package";
     // number of parallel transfer sessions (typically, 1)
-    int transfer_sessions = 1;
+    private static readonly int TransferSessions = 1;
+    // files of at least this size, in bytes, are split between sessions
+    private const int MultiSessionThreshold = 500000;
+
+    /// <summary>
+    /// Find a resource of AoC by its name.
+    /// </summary>
+    /// <param name="aocApi">REST client of AoC</param>
+    /// <param name="endpoint">type of resource: <c>workspaces</c>, <c>dropboxes</c>...</param>
+    /// <param name="name">name of the resource</param>
+    /// <param name="query">additional query parameters, or none</param>
+    /// <returns>information about the resource</returns>
+    private static async Task<JsonNode> LookupByNameAsync(
+        Rest aocApi,
+        string endpoint,
+        string name,
+        Dictionary<string, string>? query = null)
+    {
+        var resources = (JsonArray)(await aocApi.ReadAsync(
+            endpoint, new Dictionary<string, string>(query ?? []) { ["q"] = name }))!;
+        if (resources.Count != 1)
+        {
+            throw new InvalidOperationException($"Found {resources.Count} {endpoint} for {name}");
+        }
+        return resources[0]!;
+    }
 
     /// <summary>
     /// Generate the transfer cookie of AoC, that identifies the application and the user.
     /// </summary>
     /// <param name="app">AoC application, e.g. <c>packages</c></param>
-    /// <param name="user_name">name of the user</param>
-    /// <param name="user_id">identifier of the user: email</param>
+    /// <param name="userName">name of the user</param>
+    /// <param name="userId">identifier of the user: email</param>
     /// <returns>cookie</returns>
-    static string generate_cookie(string app, string user_name, string user_id)
+    private static string GenerateCookie(string app, string userName, string userId)
     {
-        string encoded_app = System.Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(app));
-        string encoded_user_name = System.Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(user_name));
-        string encoded_user_id = System.Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(user_id));
-        return $"aspera.aoc:{encoded_app}:{encoded_user_name}:{encoded_user_id}";
+        var encoded = new[] { app, userName, userId }
+            .Select(value => Convert.ToBase64String(Encoding.UTF8.GetBytes(value)));
+        return string.Join(':', ["aspera.aoc", .. encoded]);
     }
 
     /// <summary>
     /// Execute the sample.
     /// </summary>
-    /// <param name="args">files to transfer</param>
-    public void start(string[] args)
+    /// <param name="files">files to transfer</param>
+    public static async Task RunAsync(string[] files)
     {
-        var config = new Configuration(args);
-        var transfer_client = new TransferClient(config);
+        var config = new Configuration(files);
+        var transferClient = new TransferClient(config);
+
         try
         {
-            var aoc_api = new Rest(AOC_API_V1_BASE_URL);
-            aoc_api.setAuthBearer(new StringDict{
-                {"token_url",$"{AOC_API_V1_BASE_URL}/oauth2/{config.GetParam("aoc","org")}/token"},
-                {"key_pem_path",config.GetParam("aoc","private_key")},
-                {"client_id",config.GetParam("aoc","client_id")},
-                {"client_secret",config.GetParam("aoc","client_secret")},
-                {"iss",config.GetParam("aoc","client_id")},
-                {"aud",AOC_OAUTH_AUDIENCE},
-                {"sub",config.GetParam("aoc","user_email")},
-                {"org",config.GetParam("aoc","org")},
-            });
-            aoc_api.setDefaultScope("user:all");
-
-            // get my user information (get my name, etc...)
-            Log.log.Info("Getting user information");
-            var user_info = aoc_api.read("self");
-
-            // get workspace information
-            string workspace_name = config.GetParam("aoc", "workspace");
-            Log.log.Info($"Getting workspace: {workspace_name}");
-            var response_data = (JArray)aoc_api.read("workspaces", new JObject{
-                {"q",workspace_name},
-            });
-            if (response_data.Count != 1)
+            using var aocApi = new Rest(AocApiUrl);
+            aocApi.SetAuthBearer(new Dictionary<string, string>
             {
-                throw new Exception($"Found {response_data.Count} workspaces for {workspace_name}");
-            }
-            var workspace_info = response_data[0];
-
-            // Get dropbox information (shared inbox name in config file)
-            string shared_inbox_name = config.GetParam("aoc", "shared_inbox");
-            Log.log.Info($"Getting shared inbox: {shared_inbox_name}");
-            response_data = (JArray)aoc_api.read("dropboxes", new JObject{
-                {"current_workspace_id",workspace_info["id"]},
-                {"q",shared_inbox_name},
+                ["token_url"] = $"{AocApiUrl}/oauth2/{config.Param("aoc", "org")}/token",
+                ["key_pem_path"] = config.Param("aoc", "private_key"),
+                ["client_id"] = config.Param("aoc", "client_id"),
+                ["client_secret"] = config.Param("aoc", "client_secret"),
+                ["iss"] = config.Param("aoc", "client_id"),
+                ["aud"] = AocTokenAudience,
+                ["sub"] = config.Param("aoc", "user_email"),
+                ["org"] = config.Param("aoc", "org"),
             });
-            if (response_data.Count != 1)
+            await aocApi.SetDefaultScopeAsync("user:all");
+
+            Log.Info("Getting user information");
+            var userInfo = (await aocApi.ReadAsync("self"))!;
+
+            Log.Info("Getting workspace");
+            var workspaceInfo = await LookupByNameAsync(aocApi, "workspaces", config.Param("aoc", "workspace"));
+
+            // a shared inbox is a `dropbox` in the API
+            Log.Info("Getting shared inbox");
+            var dropboxInfo = await LookupByNameAsync(
+                aocApi,
+                "dropboxes",
+                config.Param("aoc", "shared_inbox"),
+                new Dictionary<string, string> { ["current_workspace_id"] = (string)workspaceInfo["id"]! });
+
+            // this allocates a folder for the package on the storage
+            Log.Info("Creating package");
+            var packageInfo = (await aocApi.CreateAsync("packages", new JsonObject
             {
-                throw new Exception($"Found {response_data.Count} shared inboxes for {shared_inbox_name}");
-            }
-            var dropbox_info = response_data[0];
+                ["workspace_id"] = (string?)workspaceInfo["id"],
+                ["recipients"] = new JsonArray(new JsonObject
+                {
+                    ["id"] = (string?)dropboxInfo["id"],
+                    ["type"] = "dropbox",
+                }),
+                ["name"] = PackageName,
+                ["note"] = "My package note",
+                ["sent"] = true,
+                ["transfers_expected"] = TransferSessions,
+            }))!;
 
-            // Create a new package (this allocates a reception folder on package storage)
-            // `sent` and `transfers_expected` could also be added on a later call with PUT packages/{package_info["id"]}
-            Log.log.Info("Creating package");
-            var package_info = aoc_api.create("packages", new JObject{
-                {"workspace_id",workspace_info["id"]},
-                {"recipients",new JArray{new JObject{
-                    {"id",dropbox_info["id"]},
-                    {"type","dropbox"},
-                }}},
-                {"name",package_name},
-                {"note","My package note"},
-                {"sent",true},
-                {"transfers_expected",transfer_sessions},
-            });
+            // the node is the HSTS of the package
+            Log.Info("Getting node information");
+            var nodeInfo = (await aocApi.ReadAsync($"nodes/{packageInfo["node_id"]}"))!;
 
-            // get node information for the node on which package must be created
-            Log.log.Info("Getting node information");
-            var node_info = aoc_api.read($"nodes/{package_info["node_id"]}");
-
-            // Note: generate a bearer token for the node on which package was created
+            // AoC does not provide the transfer spec: the client builds it, with a bearer token for the node
             // tags of the transfer spec:
             // - `node`: mandatory, HSTS authorizes the bearer token for this access key and folder
             // - `app`, `files`: mandatory, AoC links the transfer to the package
             // - `usage_id`, `xfer_retry`: optional
-            var t_spec = new JObject{
-                {"direction", "send"},
-                {"token", aoc_api.get_bearer_token($"node.{node_info["access_key"]}:user:all")},
-                {"tags", new JObject{
-                    {"aspera", new JObject{
-                        {"app", "packages"},
-                        {"files", new JObject{
-                            {"node_id", node_info["id"]},
-                            {"package_id", package_info["id"]},
-                            {"package_name", package_info["name"]},
-                            {"package_operation", "upload"},
-                            {"files_transfer_action", "upload_package"},
-                            {"workspace_name", workspace_info["name"]},
-                            {"workspace_id", workspace_info["id"]}}},
-                        {"node", new JObject{
-                            {"access_key", node_info["access_key"]},
-                            {"file_id", package_info["contents_file_id"]}}},
-                        {"usage_id", $"aspera.files.workspace.{workspace_info["id"]}"},
-                        {"xfer_retry", 3600}}}}},
-                {"remote_host", node_info["host"]},
-                {"remote_user", "xfer"},
-                {"ssh_port", 33001},
-                {"fasp_port", 33001},
-                {"cookie", generate_cookie("packages", (string?)user_info["name"] ?? "", (string?)user_info["email"] ?? "")},
-                {"create_dir", true},
-                {"target_rate_kbps", 100000},
-                {"paths", new JArray()},
-            };
-
-            if (transfer_sessions != 1)
+            Log.Info("Getting transfer spec");
+            var tSpec = new JsonObject
             {
-                t_spec["multi_session"] = transfer_sessions;
-                t_spec["multi_session_threshold"] = 500000;
+                ["direction"] = "send",
+                ["remote_host"] = (string?)nodeInfo["host"],
+                ["remote_user"] = "xfer",
+                ["ssh_port"] = 33001,
+                ["fasp_port"] = 33001,
+                ["token"] = await aocApi.BearerAuthorizationAsync($"node.{nodeInfo["access_key"]}:user:all"),
+                ["cookie"] = GenerateCookie("packages", (string)userInfo["name"]!, (string)userInfo["email"]!),
+                ["create_dir"] = true,
+                ["target_rate_kbps"] = 100000,
+                ["tags"] = new JsonObject
+                {
+                    ["aspera"] = new JsonObject
+                    {
+                        ["app"] = "packages",
+                        ["files"] = new JsonObject
+                        {
+                            ["node_id"] = (string?)nodeInfo["id"],
+                            ["package_id"] = (string?)packageInfo["id"],
+                            ["package_name"] = (string?)packageInfo["name"],
+                            ["package_operation"] = "upload",
+                            ["files_transfer_action"] = "upload_package",
+                            ["workspace_name"] = (string?)workspaceInfo["name"],
+                            ["workspace_id"] = (string?)workspaceInfo["id"],
+                        },
+                        ["node"] = new JsonObject
+                        {
+                            ["access_key"] = (string?)nodeInfo["access_key"],
+                            ["file_id"] = (string?)packageInfo["contents_file_id"],
+                        },
+                        ["usage_id"] = $"aspera.files.workspace.{workspaceInfo["id"]}",
+                        ["xfer_retry"] = 3600,
+                    },
+                },
+            };
+            if (TransferSessions != 1)
+            {
+                tSpec["multi_session"] = TransferSessions;
+                tSpec["multi_session_threshold"] = MultiSessionThreshold;
             }
+            config.AddSources(tSpec, "paths");
 
-            // add file list in transfer spec
-            config.AddSources(t_spec, "paths");
-
-            // Finally send files to package folder on server
-            Log.log.Info("Uploading files");
-            transfer_client.StartTransferAndWait(t_spec);
+            Log.Info("Uploading files");
+            await transferClient.StartTransferAndWaitAsync(tSpec);
         }
         finally
         {
-            transfer_client.Shutdown();
+            await transferClient.ShutdownAsync();
         }
     }
 }

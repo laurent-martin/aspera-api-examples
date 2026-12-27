@@ -1,133 +1,143 @@
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Text.Json.Nodes;
+using Google.Protobuf.Reflection;
 using Grpc.Core;
 using Grpc.Net.Client;
-using Newtonsoft.Json.Linq;
+using Transferd.Api;
+using Utils;
+using Path = System.IO.Path;
+
+namespace Examples;
 
 /// <summary>
-/// Sample: upload files to an HSTS with SSH credentials, with the Transfer Daemon API only (gRPC).
+/// HSTS: upload files with SSH credentials, with the Transfer Daemon API only (gRPC).
 /// Read this sample first: the other samples use the helper class TransferClient, which does the same steps.
-/// The class Configuration only reads the parameters of the test environment: replace config.GetParam(...) with your values.
+/// The class Configuration only reads the parameters of the test environment:
+/// replace config.Param(...) with your values.
 /// </summary>
-class Minimal : SampleInterface
+internal static class Minimal
 {
     // address of the gRPC API, set in the default configuration file of the SDK: etc/transferd.json
-    private const string DAEMON_ADDRESS = "127.0.0.1:55002";
-    private const int SIGINT = 2;
+    private const string DaemonAddress = "127.0.0.1:55002";
+    // max wait time for the connection to the daemon
+    private static readonly TimeSpan ConnectTimeout = TimeSpan.FromSeconds(10);
+    private const int Sigint = 2;
 
     /// <summary>
     /// Send a signal to a process: .NET has no API to send SIGINT.
     /// </summary>
     /// <param name="pid">process id</param>
-    /// <param name="sig">signal number</param>
+    /// <param name="signal">signal number</param>
     /// <returns>0 on success</returns>
-    [System.Runtime.InteropServices.DllImport("libc", SetLastError = true)]
-    private static extern int kill(int pid, int sig);
+    [DllImport("libc", EntryPoint = "kill")]
+    private static extern int SendSignal(int pid, int signal);
 
     /// <summary>
     /// Execute the sample.
     /// </summary>
-    /// <param name="args">files to transfer</param>
-    public void start(string[] args)
+    /// <param name="files">files to transfer</param>
+    public static async Task RunAsync(string[] files)
     {
-        var config = new Configuration(args);
+        var config = new Configuration(files);
 
         // 1. Start the Transfer Daemon. Without option, transferd reads etc/transferd.json of the SDK.
         //    In production, the daemon can also run as a service, started separately.
         var daemonOut = Path.Combine(Path.GetTempPath(), "transferd_minimal.out");
         using var output = TextWriter.Synchronized(new StreamWriter(daemonOut));
-        Log.log.Info("Starting daemon");
-        var daemon = new System.Diagnostics.Process
+        using var daemon = new Process
         {
-            StartInfo = new System.Diagnostics.ProcessStartInfo
+            StartInfo = new ProcessStartInfo(config.GetPath("sdk_daemon"))
             {
-                FileName = config.GetPath("sdk_daemon"),
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
-                UseShellExecute = false,
-            }
+            },
         };
         // .NET cannot redirect the output of a process to a file: copy it line by line
         daemon.OutputDataReceived += (_, line) => output.WriteLine(line.Data);
         daemon.ErrorDataReceived += (_, line) => output.WriteLine(line.Data);
+        Log.Info("Starting daemon");
         daemon.Start();
         daemon.BeginOutputReadLine();
         daemon.BeginErrorReadLine();
         try
         {
             // 2. Connect to the gRPC API of the daemon
-            using var channel = GrpcChannel.ForAddress($"http://{DAEMON_ADDRESS}");
+            using var channel = GrpcChannel.ForAddress($"http://{DaemonAddress}");
             try
             {
-                channel.ConnectAsync(new CancellationTokenSource(TimeSpan.FromSeconds(10)).Token).Wait();
+                using var timeout = new CancellationTokenSource(ConnectTimeout);
+                await channel.ConnectAsync(timeout.Token);
             }
-            catch (Exception)
+            catch (OperationCanceledException e)
             {
-                throw new Exception($"Failed to connect to daemon: {DAEMON_ADDRESS}, see: {daemonOut}");
+                throw new TimeoutException($"Failed to connect to daemon: {DaemonAddress}, see: {daemonOut}", e);
             }
-            var client = new Transferd.Api.TransferService.TransferServiceClient(channel);
-            Log.log.Info($"Connected to daemon: {DAEMON_ADDRESS}");
+            var client = new TransferService.TransferServiceClient(channel);
+            Log.Info($"Connected to daemon: {DaemonAddress}");
 
             // 3. Build the transfer spec: upload (send) with SSH credentials
-            var serverUrl = new Uri(config.GetParam("server", "url"));
-            var transferSpec = new JObject {
-                {"direction", "send"},
-                {"remote_host", serverUrl.Host},
-                {"ssh_port", serverUrl.Port},
-                {"remote_user", config.GetParam("server", "username")},
-                {"remote_password", config.GetParam("server", "password")},
-                {"destination_root", config.GetParam("server", "folder_upload")},
+            var serverUrl = new Uri(config.Param("server", "url"));
+            var tSpec = new JsonObject
+            {
+                ["direction"] = "send",
+                ["remote_host"] = serverUrl.Host,
+                ["ssh_port"] = serverUrl.Port,
+                ["remote_user"] = config.Param("server", "username"),
+                ["remote_password"] = config.Param("server", "password"),
+                ["destination_root"] = config.Param("server", "folder_upload"),
                 // files to transfer: arguments of the command line
-                {"paths", new JArray(args.Select(file => new JObject { { "source", file } }))},
+                ["paths"] = new JsonArray([.. files.Select(file => new JsonObject { ["source"] = file })]),
             };
 
-            // 4. Start the transfer and follow it: the daemon sends an event on each change, until the end of the transfer
-            Log.log.Info("Uploading files");
-            using var call = client.StartTransferWithMonitor(new Transferd.Api.TransferRequest
+            // 4. Start the transfer and follow it:
+            //    the daemon sends an event on each change, until the end of the transfer
+            Log.Info("Uploading files");
+            using var call = client.StartTransferWithMonitor(new TransferRequest
             {
-                TransferType = Transferd.Api.TransferType.FileRegular,
-                Config = new Transferd.Api.TransferConfig(),
-                TransferSpec = transferSpec.ToString(Newtonsoft.Json.Formatting.None),
+                TransferType = TransferType.FileRegular,
+                Config = new TransferConfig(),
+                TransferSpec = tSpec.ToJsonString(),
             });
-            foreach (var transferEvent in call.ResponseStream.ReadAllAsync().ToBlockingEnumerable())
+            // names of the statuses in the proto file, e.g. UNKNOWN_STATUS: the C# name is UnknownStatus
+            var statusNames = TransferdReflection.Descriptor.FindTypeByName<EnumDescriptor>(nameof(TransferStatus));
+            await foreach (var transferEvent in call.ResponseStream.ReadAllAsync())
             {
-                // same name as in proto file, e.g. RUNNING
-                var status = transferEvent.Status;
-                Log.log.Info($"Transfer: {status.ToString().ToUpperInvariant()} {transferEvent.TransferInfo?.BytesTransferred ?? 0} bytes");
-                // the cause of an error is in error, or else in transferInfo
-                var description = transferEvent.Error?.Description;
-                if (string.IsNullOrEmpty(description))
-                {
-                    description = transferEvent.TransferInfo?.ErrorDescription ?? "";
-                }
-                description = description.Trim();
-                if (status == Transferd.Api.TransferStatus.Failed || status == Transferd.Api.TransferStatus.Canceled)
-                {
-                    throw new Exception($"Transfer failed: {description}");
-                }
-                if (status == Transferd.Api.TransferStatus.UnknownStatus)
-                {
-                    throw new Exception($"Transfer status unknown: {description}");
-                }
-                if (status == Transferd.Api.TransferStatus.Completed)
+                var status = statusNames.FindValueByNumber((int)transferEvent.Status).Name;
+                Log.Info($"Transfer: {status} {transferEvent.TransferInfo?.BytesTransferred ?? 0} bytes");
+                if (transferEvent.Status == TransferStatus.Completed)
                 {
                     return;
                 }
+                if (transferEvent.Status
+                    is TransferStatus.Failed or TransferStatus.Canceled or TransferStatus.UnknownStatus)
+                {
+                    // the cause of an error is in error, or else in transferInfo
+                    var description = transferEvent.Error?.Description;
+                    if (string.IsNullOrEmpty(description))
+                    {
+                        description = transferEvent.TransferInfo?.ErrorDescription;
+                    }
+                    throw new InvalidOperationException($"Transfer failed: {description}");
+                }
             }
-            // the stream ended before the end of the transfer
-            throw new Exception("Transfer monitoring ended before transfer completion");
+            // no return: the stream ended before the end of the transfer
+            throw new InvalidOperationException("Transfer monitoring ended before transfer completion");
         }
         finally
         {
-            // 5. Stop the daemon: transferd stops cleanly on SIGINT (Windows: killed)
-            Log.log.Info("Stopping daemon");
+            // 5. Stop the daemon: transferd stops cleanly on SIGINT
+            //    (Windows has no SIGINT for child processes: terminate)
+            Log.Info("Stopping daemon");
             if (OperatingSystem.IsWindows())
             {
                 daemon.Kill();
             }
             else
             {
-                kill(daemon.Id, SIGINT);
+                _ = SendSignal(daemon.Id, Sigint);
             }
-            daemon.WaitForExit();
+            await daemon.WaitForExitAsync();
         }
     }
 }

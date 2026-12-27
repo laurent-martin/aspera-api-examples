@@ -1,309 +1,295 @@
-//using System.Net.Http;
-using System.Net.Http.Headers;
-// for RSA
+using System.Buffers.Text;
+using System.Net.Security;
 using System.Security.Cryptography;
-using Newtonsoft.Json;
-using Newtonsoft.Json.Linq;
-using StringDict = System.Collections.Generic.Dictionary<string, string>;
+using System.Text;
+using System.Text.Json.Nodes;
 
-/// <summary>
-/// Constants of the REST client.
-/// </summary>
-public static class Const
-{
-    /// <summary>Time offset between client and server, in seconds: taken back from the start of validity of the JWT.</summary>
-    public const int JWT_CLIENT_SERVER_OFFSET_SEC = 60;
-    /// <summary>Validity of the JWT, in seconds.</summary>
-    public const int JWT_VALIDITY_SEC = 600;
-    /// <summary>MIME type of JSON.</summary>
-    public const string MIME_JSON = "application/json";
-    /// <summary>MIME type of form data.</summary>
-    public const string MIME_WWW = "application/x-www-form-urlencoded";
-    /// <summary>OAuth grant type of JWT Bearer.</summary>
-    public const string IETF_GRANT_JWT = "urn:ietf:params:oauth:grant-type:jwt-bearer";
-}
+namespace Utils;
 
 /// <summary>
 /// Simple REST client, with Basic or OAuth 2 JWT Bearer authentication.
 /// </summary>
-public class Rest
+public sealed class Rest : IDisposable
 {
+    // go back in time, to accept a clock difference between client and server
+    private const int JwtClientServerOffsetSec = 60;
+    // validity of the JWT
+    private const int JwtValiditySec = 600;
+    private const string MimeJson = "application/json";
+    private const string GrantTypeJwt = "urn:ietf:params:oauth:grant-type:jwt-bearer";
+    // max wait time for a response of the server
+    private static readonly TimeSpan HttpTimeout = TimeSpan.FromSeconds(60);
+    // mandatory keys for bearer authentication
+    private static readonly string[] AuthDataKeys =
+        ["token_url", "key_pem_path", "client_id", "client_secret", "iss", "aud", "sub"];
+
+    private readonly string _baseUrl;
+    private readonly HttpClient _httpClient;
+    private readonly Dictionary<string, string> _headers = [];
+    private Dictionary<string, string>? _authData;
+    private bool _verify = true;
+
     /// <summary>
     /// Create a REST client.
     /// </summary>
-    /// <param name="url">base URL of the API</param>
-    public Rest(string url)
+    /// <param name="baseUrl">base URL of the API</param>
+    public Rest(string baseUrl)
     {
-        mBaseUrl = url;
-        mVerify = true;
-        mHttpClient = createHttpClient();
-        mHeaders = new StringDict();
+        _baseUrl = baseUrl;
+        var handler = new HttpClientHandler
+        {
+            ServerCertificateCustomValidationCallback = (_, _, _, errors) =>
+                !_verify || errors == SslPolicyErrors.None,
+        };
+        _httpClient = new HttpClient(handler) { Timeout = HttpTimeout };
     }
+
+    /// <summary>
+    /// Close the connections.
+    /// </summary>
+    public void Dispose()
+    {
+        _httpClient.Dispose();
+    }
+
     /// <summary>
     /// Enable or disable the verification of the server certificate.
     /// </summary>
     /// <param name="verify">false for development servers with a self-signed certificate</param>
-    public void setVerify(bool verify)
+    public void SetVerify(bool verify)
     {
-        mVerify = verify;
-        mHttpClient = createHttpClient();
+        _verify = verify;
     }
+
     /// <summary>
-    /// Create the HTTP client, with or without verification of the server certificate.
+    /// Add headers to all subsequent requests.
     /// </summary>
-    /// <returns>HTTP client</returns>
-    private HttpClient createHttpClient()
+    /// <param name="headers">header names and values</param>
+    public void AddHeaders(Dictionary<string, string> headers)
     {
-        var handler = new HttpClientHandler();
-        if (!mVerify)
+        foreach (var (name, value) in headers)
         {
-            handler.ServerCertificateCustomValidationCallback = HttpClientHandler.DangerousAcceptAnyServerCertificateValidator;
+            _headers[name] = value;
         }
-        return new HttpClient(handler)
-        {
-            BaseAddress = new Uri(mBaseUrl)
-        };
     }
+
     /// <summary>
     /// Use Basic authentication.
     /// </summary>
     /// <param name="username">user name</param>
     /// <param name="password">password</param>
-    public void setAuthBasic(string username, string password)
+    public void SetAuthBasic(string username, string password)
     {
-        mHeaders.Add("Authorization", "Basic " + Convert.ToBase64String(System.Text.Encoding.ASCII.GetBytes(username + ":" + password)));
-        //var encoded = Convert.ToBase64String(System.Text.ASCIIEncoding.ASCII.GetBytes($"{mAuthData["basic_username"]}:{mAuthData["basic_password"]}"));
-        //request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Basic", encoded);
+        _headers["Authorization"] = Configuration.BasicAuthorization(username, password);
     }
 
     /// <summary>
     /// Use OAuth 2 Bearer authentication, with a JWT signed with a private key.
     /// </summary>
-    /// <param name="auth"><c>token_url</c>, <c>key_pem_path</c>, <c>client_id</c>, <c>client_secret</c>, <c>iss</c>, <c>aud</c>, <c>sub</c>, and optionally <c>org</c></param>
-    public void setAuthBearer(StringDict auth)
+    /// <param name="authData">
+    /// <c>token_url</c>, <c>key_pem_path</c>, <c>client_id</c>, <c>client_secret</c>, <c>iss</c>, <c>aud</c>,
+    /// <c>sub</c> (and <c>org</c>)
+    /// </param>
+    public void SetAuthBearer(Dictionary<string, string> authData)
     {
-        // shallow copy sufficient here
-        mAuthData = auth.ToDictionary(entry => entry.Key, entry => entry.Value);
+        var missingKeys = AuthDataKeys.Where(key => string.IsNullOrEmpty(authData.GetValueOrDefault(key))).ToList();
+        if (missingKeys.Count != 0)
+        {
+            throw new ArgumentException($"Missing keys in auth data: {string.Join(", ", missingKeys)}");
+        }
+        _authData = authData;
     }
+
     /// <summary>
     /// Generate a bearer token, and use it for all subsequent requests.
     /// A new token is generated for each execution of the sample.
     /// In real code, the token should be reused until it expires.
     /// </summary>
     /// <param name="scope">OAuth scope of the token, or none</param>
-    public void setDefaultScope(string? scope)
+    public async Task SetDefaultScopeAsync(string? scope = null)
     {
-        mHeaders.Add("Authorization", get_bearer_token(scope));
+        _headers["Authorization"] = await BearerAuthorizationAsync(scope);
     }
-    /// <summary>
-    /// Add a header to all subsequent requests.
-    /// </summary>
-    /// <param name="name">header name</param>
-    /// <param name="value">header value</param>
-    public void setHeader(string name, string value)
-    {
-        mHeaders.Add(name, value);
-    }
+
     /// <summary>
     /// Generate a bearer token, with the JWT Bearer grant.
     /// </summary>
     /// <param name="scope">OAuth scope of the token, or none</param>
     /// <returns>value of the Authorization header: <c>Bearer &lt;token&gt;</c></returns>
-    public string get_bearer_token(string? scope)
+    public async Task<string> BearerAuthorizationAsync(string? scope = null)
     {
-        var authData = mAuthData ?? throw new InvalidOperationException("Auth data not set");
-        RSA private_key = readKeyFromFile(authData["key_pem_path"]);
-        long seconds_since_epoch = System.DateTimeOffset.Now.ToUnixTimeSeconds();
-        var jwt_payload = new JObject{
-                    { "iss", authData["iss"]},
-                    { "sub", authData["sub"]},
-                    { "aud", authData["aud"]},
-                    { "nbf", seconds_since_epoch - Const.JWT_CLIENT_SERVER_OFFSET_SEC},
-                    { "iat", seconds_since_epoch - Const.JWT_CLIENT_SERVER_OFFSET_SEC},
-                    { "exp", seconds_since_epoch + Const.JWT_VALIDITY_SEC},
-                    { "jti", Guid.NewGuid().ToString()},
-                };
-        // if client id starts with "aspera", add key "org" to jwt_payload
-        if (authData.ContainsKey("org") && authData["client_id"].StartsWith("aspera"))
+        if (_authData == null)
         {
-            jwt_payload["org"] = authData["org"];
+            throw new InvalidOperationException("Auth data not set");
         }
-        string assertion = Jose.JWT.Encode(JsonConvert.SerializeObject(jwt_payload), private_key, Jose.JwsAlgorithm.RS256, extraHeaders: new Dictionary<string, object> { { "typ", "JWT" } });
-        var token_parameters = new JObject{
-            {"client_id",authData["client_id"]},
-            {"grant_type",Const.IETF_GRANT_JWT},
-            {"assertion",assertion},
+        var privateKeyPem = await File.ReadAllTextAsync(_authData["key_pem_path"]);
+        var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        var jwtPayload = new JsonObject
+        {
+            ["iss"] = _authData["iss"], // issuer
+            ["sub"] = _authData["sub"], // subject
+            ["aud"] = _authData["aud"], // audience
+            ["iat"] = now - JwtClientServerOffsetSec, // issued at
+            ["nbf"] = now - JwtClientServerOffsetSec, // not before
+            ["exp"] = now + JwtValiditySec, // expiration
+            ["jti"] = Guid.NewGuid().ToString(), // unique identifier
+        };
+        if (!string.IsNullOrEmpty(_authData.GetValueOrDefault("org")))
+        {
+            jwtPayload["org"] = _authData["org"];
+        }
+        var tokenParameters = new Dictionary<string, string>
+        {
+            ["client_id"] = _authData["client_id"],
+            ["grant_type"] = GrantTypeJwt,
+            ["assertion"] = EncodeJwt(jwtPayload, privateKeyPem),
         };
         if (scope != null)
         {
-            token_parameters["scope"] = scope;
+            tokenParameters["scope"] = scope;
         }
-        Rest oauth_api = new Rest(authData["token_url"]);
-        oauth_api.setVerify(mVerify);
-        oauth_api.setAuthBasic(authData["client_id"], authData["client_secret"]);
-        //oauth_api.setHeader("Content-Type", Const.MIME_WWW);
-        JObject data = (JObject)oauth_api.call(
-            method: HttpMethod.Post,
-            body: token_parameters,
-            body_type: "www");
-        return "Bearer " + ((string?)data["access_token"] ?? throw new Exception("No access_token in token response"));
+        var headers = new Dictionary<string, string>
+        {
+            ["Accept"] = MimeJson,
+            ["Authorization"] =
+                Configuration.BasicAuthorization(_authData["client_id"], _authData["client_secret"]),
+        };
+        // this content sets the header Content-Type: application/x-www-form-urlencoded
+        using var content = new FormUrlEncodedContent(tokenParameters);
+        var response = await SendAsync(HttpMethod.Post, _authData["token_url"], headers, content);
+        var accessToken = (string?)response?["access_token"];
+        if (string.IsNullOrEmpty(accessToken))
+        {
+            throw new InvalidOperationException("No access_token in token response");
+        }
+        return $"Bearer {accessToken}";
     }
+
     /// <summary>
     /// Call the API: send a request, and get the response data.
     /// </summary>
     /// <param name="method">HTTP method</param>
     /// <param name="endpoint">path of the endpoint, relative to the base URL</param>
-    /// <param name="body">request data</param>
-    /// <param name="body_type">format of the request data: <c>json</c> or <c>www</c> (form)</param>
-    /// <param name="query">query parameters</param>
-    /// <param name="headers">additional headers</param>
-    /// <returns>response data, or an empty object if the response is empty</returns>
-    public JContainer call(
+    /// <param name="body">request data, sent in JSON, or none</param>
+    /// <param name="query">query parameters, or none</param>
+    /// <returns>response data, or none if the response is empty</returns>
+    public async Task<JsonNode?> CallAsync(
         HttpMethod method,
-        string? endpoint = null,
-        JObject? body = null,
-        string body_type = "json",
-        JObject? query = null,
-        StringDict? headers = null
-        )
+        string endpoint,
+        JsonObject? body = null,
+        Dictionary<string, string>? query = null)
     {
-        string uri_string = mBaseUrl;
-        if (endpoint != null)
-        {
-            uri_string = uri_string + "/" + endpoint;
-        }
-        var builder = new System.UriBuilder(uri_string);
-        if (query != null)
-        {
-            var q_dict = query.Properties().ToDictionary(p => p.Name, p => p.Value.ToString());
-            string query_string = "";
-            foreach (var key in q_dict.Keys)
-            {
-                if (query_string.Length != 0)
-                {
-                    query_string = query_string + "&";
-                }
-                query_string = query_string + System.Uri.EscapeDataString(key) + "=" + System.Uri.EscapeDataString("" + q_dict[key]);
-            }
-            builder.Query = query_string;
-        }
-        HttpRequestMessage request = new HttpRequestMessage
-        {
-            Method = method,
-            RequestUri = builder.Uri
-        };
-        // depends on method
-        foreach (var header in mHeaders)
-        {
-            request.Headers.Add(header.Key, header.Value);
-        }
-        request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue(Const.MIME_JSON));
-        if (headers != null)
-        {
-            foreach (var header in headers)
-            {
-                request.Headers.Add(header.Key, header.Value);
-            }
-        }
-        if (body != null)
-        {
-            if (body_type == "www")
-            {
-                request.Content = new FormUrlEncodedContent(body.Properties().ToDictionary(p => p.Name, p => p.Value.ToString()));
-            }
-            else
-            {
-                request.Content = new StringContent(
-                    JsonConvert.SerializeObject(body),
-                    System.Text.Encoding.UTF8,
-                    Const.MIME_JSON);
-            }
-        }
-        Log.log.Debug($"HTTP {method.Method} {uri_string}");
-        if (request.Content != null)
-        {
-            Log.Dump("Request body", request.Content.ReadAsStringAsync().Result);
-        }
-        var response = mHttpClient.SendAsync(request).Result;
-        var resp_str = response.Content.ReadAsStringAsync().Result;
-        if (!response.IsSuccessStatusCode)
-        {
-            throw new Exception($"HTTP {(int)response.StatusCode} for {method.Method} {uri_string}: {resp_str}");
-        }
-        if (resp_str.Length != 0)
-        {
-            Log.Dump("Response body", resp_str);
-        }
-        // empty response (e.g. PUT, DELETE): empty object
-        JContainer result = new JObject();
-        if (resp_str.Length != 0)
-        {
-            if (resp_str.StartsWith("["))
-            {
-                result = JArray.Parse(resp_str);
-            }
-            else
-            {
-                result = JObject.Parse(resp_str);
-            }
-        }
-        return result;
+        var headers = new Dictionary<string, string>(_headers);
+        headers.TryAdd("Accept", MimeJson);
+        // this content sets the header Content-Type
+        using var content = body == null ? null : new StringContent(body.ToJsonString(), Encoding.UTF8, MimeJson);
+        return await SendAsync(method, $"{_baseUrl}/{endpoint}", headers, content, query);
     }
+
     /// <summary>
     /// Create a resource (HTTP POST).
     /// </summary>
     /// <param name="endpoint">path of the endpoint, relative to the base URL</param>
-    /// <param name="body">request data, sent in JSON</param>
-    /// <returns>response data</returns>
-    public JContainer create(string endpoint, JObject body)
+    /// <param name="data">request data, sent in JSON</param>
+    /// <param name="query">query parameters, or none</param>
+    /// <returns>response data, or none if the response is empty</returns>
+    public async Task<JsonNode?> CreateAsync(
+        string endpoint,
+        JsonObject data,
+        Dictionary<string, string>? query = null)
     {
-        return call(method: HttpMethod.Post, endpoint: endpoint, body: body);
+        return await CallAsync(HttpMethod.Post, endpoint, body: data, query: query);
     }
+
     /// <summary>
     /// Read a resource (HTTP GET).
     /// </summary>
     /// <param name="endpoint">path of the endpoint, relative to the base URL</param>
-    /// <param name="query">query parameters</param>
-    /// <returns>response data</returns>
-    public JContainer read(string endpoint, JObject? query = null)
+    /// <param name="query">query parameters, or none</param>
+    /// <returns>response data, or none if the response is empty</returns>
+    public async Task<JsonNode?> ReadAsync(string endpoint, Dictionary<string, string>? query = null)
     {
-        return call(method: HttpMethod.Get, endpoint: endpoint, query: query);
+        return await CallAsync(HttpMethod.Get, endpoint, query: query);
     }
+
     /// <summary>
     /// Update a resource (HTTP PUT).
     /// </summary>
     /// <param name="endpoint">path of the endpoint, relative to the base URL</param>
-    /// <param name="body">request data, sent in JSON</param>
-    /// <returns>response data</returns>
-    public JContainer update(string endpoint, JObject body)
+    /// <param name="data">request data, sent in JSON</param>
+    public async Task UpdateAsync(string endpoint, JsonObject data)
     {
-        return call(method: HttpMethod.Put, endpoint: endpoint, body: body);
+        await CallAsync(HttpMethod.Put, endpoint, body: data);
     }
+
     /// <summary>
     /// Delete a resource (HTTP DELETE).
     /// </summary>
     /// <param name="endpoint">path of the endpoint, relative to the base URL</param>
-    /// <returns>response data</returns>
-    public JContainer delete(string endpoint)
+    public async Task DeleteAsync(string endpoint)
     {
-        return call(method: HttpMethod.Delete, endpoint: endpoint);
+        await CallAsync(HttpMethod.Delete, endpoint);
     }
-    private string mBaseUrl;
-    // set by setAuthBearer
-    private StringDict? mAuthData;
-    private StringDict mHeaders;
-    private HttpClient mHttpClient;
-    private bool mVerify;
 
     /// <summary>
-    /// Read a RSA private key from a PEM file: PKCS#1 <c>RSA PRIVATE KEY</c> or PKCS#8 <c>PRIVATE KEY</c>.
+    /// Send an HTTP request, log request and response bodies, and throw an exception on error.
     /// </summary>
-    /// <param name="filename">path of the key file</param>
-    /// <returns>private key</returns>
-    private static RSA readKeyFromFile(string filename)
+    /// <param name="method">HTTP method</param>
+    /// <param name="url">URL without query</param>
+    /// <param name="headers">header names and values</param>
+    /// <param name="content">request body, or none</param>
+    /// <param name="query">query parameters, or none</param>
+    /// <returns>response data, or none if the response is empty</returns>
+    private async Task<JsonNode?> SendAsync(
+        HttpMethod method,
+        string url,
+        Dictionary<string, string> headers,
+        HttpContent? content,
+        Dictionary<string, string>? query = null)
     {
-        RSA rsa = RSA.Create();
-        rsa.ImportFromPem(System.IO.File.ReadAllText(filename));
-        return rsa;
+        Log.Debug($"HTTP {method} {url}");
+        var parameters = (query ?? []).Select(p => $"{Uri.EscapeDataString(p.Key)}={Uri.EscapeDataString(p.Value)}");
+        var uri = new UriBuilder(url) { Query = string.Join("&", parameters) }.Uri;
+        using var request = new HttpRequestMessage(method, uri) { Content = content };
+        foreach (var (name, value) in headers)
+        {
+            request.Headers.Add(name, value);
+        }
+        if (content != null)
+        {
+            Configuration.LogDump("Request body", await content.ReadAsStringAsync());
+        }
+        using var response = await _httpClient.SendAsync(request);
+        var text = await response.Content.ReadAsStringAsync();
+        if (!response.IsSuccessStatusCode)
+        {
+            throw new HttpRequestException(
+                $"HTTP {(int)response.StatusCode} for {method} {url}: {Configuration.MaskSecrets(text)}");
+        }
+        if (text.Length == 0)
+        {
+            return null;
+        }
+        Configuration.LogDump("Response body", text);
+        return JsonNode.Parse(text);
+    }
+
+    /// <summary>
+    /// Create a JWT, signed with a private key (RS256).
+    /// </summary>
+    /// <param name="payload">claims of the token</param>
+    /// <param name="privateKeyPem">RSA private key, in PEM format</param>
+    /// <returns>signed token: <c>header.payload.signature</c>, each part in base64url</returns>
+    private static string EncodeJwt(JsonObject payload, string privateKeyPem)
+    {
+        var header = new JsonObject { ["alg"] = "RS256", ["typ"] = "JWT" };
+        var parts = new[] { header, payload }
+            .Select(part => Base64Url.EncodeToString(Encoding.UTF8.GetBytes(part.ToJsonString())));
+        var content = string.Join('.', parts);
+        using var privateKey = RSA.Create();
+        privateKey.ImportFromPem(privateKeyPem);
+        var signature = privateKey.SignData(
+            Encoding.UTF8.GetBytes(content), HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        return $"{content}.{Base64Url.EncodeToString(signature)}";
     }
 }

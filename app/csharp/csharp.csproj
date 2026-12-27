@@ -1,17 +1,15 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
+  <!-- samples: common properties are in Directory.Build.props -->
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework>net10.0</TargetFramework>
-    <!-- if .NET 10 is not installed, run on a later major version of the runtime -->
-    <RollForward>Major</RollForward>
-    <ImplicitUsings>enable</ImplicitUsings>
-    <Nullable>enable</Nullable>
-    <!-- reproducible restore: resolved versions are recorded in packages.lock.json -->
-    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+    <!-- the unit tests are another project -->
+    <DefaultItemExcludes>$(DefaultItemExcludes);test/**</DefaultItemExcludes>
+    <!-- definition of the API of the Transfer Daemon, provided in the SDK -->
+    <Proto_File Condition="'$(Proto_File)' == ''">$(MSBuildProjectDirectory)/../../tmp/transfer_sdk/api/transferd.proto</Proto_File>
   </PropertyGroup>
   <ItemGroup>
-    <!-- gRPC client stubs generated from the proto file of the Transfer SDK -->
+    <!-- gRPC client stubs generated from the proto file -->
     <Protobuf Include="$(Proto_File)" GrpcServices="Client" />
   </ItemGroup>
   <ItemGroup>
@@ -22,14 +20,11 @@
       <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
       <PrivateAssets>all</PrivateAssets>
     </PackageReference>
-    <PackageReference Include="jose-jwt" />
-    <PackageReference Include="log4net" />
-    <PackageReference Include="Newtonsoft.Json" />
     <PackageReference Include="YamlDotNet" />
   </ItemGroup>
 
   <Target Name="CheckProtoFile" BeforeTargets="BeforeBuild">
-    <Error Condition="'$(Proto_File)' == '' Or !Exists('$(Proto_File)')" Text="Property Proto_File must be the path of transferd.proto, e.g.: dotnet build -p:Proto_File=/path/to/transferd.proto" />
+    <Error Condition="!Exists('$(Proto_File)')" Text="File not found: $(Proto_File): get the SDK with `make sdk` in the main folder, or set property Proto_File" />
   </Target>
 
 </Project>
