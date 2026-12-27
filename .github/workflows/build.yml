@@ -103,7 +103,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: app/cpp/.conan2
-          key: ${{ steps.conan.outputs.key }}-${{ hashFiles('app/cpp/conanfile.txt', 'app/cpp/Makefile') }}
+          key: ${{ steps.conan.outputs.key }}-${{ hashFiles('app/cpp/conanfile.txt') }}
       - run: make sdk PLATFORM="$PLATFORM"
       - run: make -C app/cpp build test lint
       # Keep only the packages in the saved cache: remove the source and build folders
