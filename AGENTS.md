@@ -16,7 +16,7 @@ the guide is long (about 1700 lines), and its sections are independent.
 | Send or receive with Faspex | [guide: Faspex](guide/README.md#faspex), samples `faspex5` |
 | Send or receive with Aspera on Cloud | [guide: Aspera on Cloud](guide/README.md#ibm-aspera-on-cloud), samples `aoc` |
 | Call a REST API (parameters, schemas) | `openapi/` (prefer the `*-enhanced.yaml` files), not the guide: see [guide: API definitions](guide/README.md#api-definitions). Viewer: <https://ibm.biz/aspera_openapi> |
-| Start a transfer from code | Sample `minimal` (Java: `Minimal`): the Transfer Daemon API without helper. Other samples in `app/<language>/src/examples/`, helper classes in `app/<language>/src/utils/` |
+| Start a transfer from code | Sample `minimal`: the Transfer Daemon API without helper. Other samples in `app/<language>/src/examples/`, helper classes in `app/<language>/src/utils/` |
 | Start a transfer in a browser | `web/` (Web SDK, TypeScript) |
 | Diagnose a failure | [guide: Troubleshooting](guide/README.md#troubleshooting) |
 | Create the configuration file, run a sample | [README.md](README.md) |
@@ -25,7 +25,7 @@ the guide is long (about 1700 lines), and its sections are independent.
 
 | Folder | Content |
 | --- | --- |
-| `app/<language>/` | Samples, one folder per language: `cpp`, `csharp`, `go`, `java`, `js`, `python`, `ruby`, `rust`. Each has `README.md`, `Makefile`, `src/examples` and `src/utils` |
+| `app/<language>/` | Samples, one folder per language: `cpp`, `csharp`, `go`, `java`, `js`, `python`, `ruby`, `rust`. Each has `README.md`, `Makefile`, `src/examples`, `src/utils` and unit tests. `test`: data of the unit tests |
 | `web/` | Web application sample with the Aspera Web SDK |
 | `guide/` | The integration guide: `README.md` is the source, `README.pdf` and `images/*.svg` are generated |
 | `openapi/` | OpenAPI specifications of Aspera APIs, JSON Schema of the `transferd` configuration |
@@ -83,6 +83,34 @@ Set `misc.level: debug` in the configuration file to see the REST calls and the 
 The same sample exists in several languages, and a reader compares them.
 Therefore, a change to one language is applied to all languages that have the same file or function.
 
+**Python is the reference**: write or change the sample or helper in `app/python` first, then port it.
+Same steps in the same order, same messages, same constants, same comments, same transfer spec fields in the same order.
+Only the idioms differ: naming case, end of the daemon (`finally`, `defer`, destructor), native exceptions, native doc format.
+
+- **Structure of a sample**: header (same text), constants, helper functions, `Configuration`, `TransferClient`,
+  calls to the application API, transfer spec, `Uploading files`, `start_transfer_and_wait`, and always `shutdown`.
+  The daemon starts with the first transfer, not before the API calls.
+- **Errors**: an error ends the sample with a non-zero exit code. Helpers raise or return errors:
+  they never exit the process (no `Fatalf`, `panic`, `unwrap` on something that can fail).
+  Use specific exception types, not the generic one.
+- **Helper classes**: same functions in all languages, with the naming case of the language:
+
+  | Class | Functions |
+  | --- | --- |
+  | `Configuration` | `param(section, name, default)`, `get_path(name)`, `add_sources(t_spec, path)`, `log_folder` |
+  | logs (in the file of `Configuration`) | `mask_secrets(text)`, `log_dump(name, value, level)`, `basic_authorization(username, password)` |
+  | `Rest` | `set_verify`, `add_headers`, `set_auth_basic`, `set_auth_bearer`, `set_default_scope`, `bearer_authorization`, `call`, `create`, `read`, `update`, `delete` |
+  | `TransferClient` | `startup`, `shutdown`, `start_transfer_and_wait(t_spec)` |
+  | transfers (in the file of `TransferClient`) | `transfer_spec_from_setup(response_data)` |
+
+- **Behavior of the helpers**:
+  - A parameter without default is mandatory. `verify` is optional and is `true` by default.
+  - Logs go to `stderr`: level in uppercase on 8 characters, a space, the message, no color.
+    `misc.level` is `debug`, `info` (default), `warning` or `error`.
+  - HTTP: timeout of 60 s, no retry, header `Accept` always, `Content-Type` only with a body.
+    An empty response is `none`. `update` and `delete` return nothing.
+    `verify: false` applies to one `Rest` object only.
+  - The daemon is ready when `GetInfo` answers. If the startup fails, the daemon is stopped.
 - **Messages**: identical in all languages, simple, and always starting with an uppercase letter
   (log messages and errors, also in Go).
   - `info`: a few progress lines (`Getting transfer spec`, `Uploading files`).
@@ -92,8 +120,13 @@ Therefore, a change to one language is applied to all languages that have the sa
 - **Documentation of functions**: the same text in every language (imperative sentence, same description of
   parameters and return value), in the native format of the language:
   Python reST (`:param x:`), Ruby YARD, JS JSDoc, Go GoDoc, Java Javadoc, Rust rustdoc, C# XML doc, C++ Doxygen.
-- **Add a sample**: add it in every language where it makes sense, add its name to `TEST_CASES` in the `Makefile`
-  of each language, and update the table in [README.md](README.md#available-samples)
+- **Unit tests**: `make test` checks the helper functions with the data of `app/test/vectors.json`, shared by all languages.
+  A change of behavior starts there.
+- **Format and lint**: `make format`, then `make lint` (also run by CI, as `make build` and `make test`).
+- **Makefile**: same targets in all languages: `all`, `build`, `test`, `lint`, `format`, `list`,
+  `clean` (flags, logs, compiled files) and `clobber` (also dependencies and generated files).
+- **Add a sample**: add it in every language where it makes sense, with the same name (Java and C#: same words, class in PascalCase),
+  add its name to `TEST_CASES` in the `Makefile` of each language, and update the table in [README.md](README.md#available-samples)
   and, if it is a new scenario, the guide.
 - **Placeholders**: in documentation, templates and test data, write secrets and variable values as
   `<UPPER_CASE_WITH_UNDERSCORES>` in angle brackets, named after the kind of value

@@ -32,22 +32,40 @@ GBL_FILE_SAMPLE=$(GBL_DIR_TMP)This_is_a_test.txt
 # folder for test flags
 DIR_TESTED_FLAG=./.tested/
 TEST_FLAGS=$(foreach var,$(TEST_CASES),$(DIR_TESTED_FLAG)$(var))
-.PHONY: all build clean clobber clean_flags clean_daemon list
+# folder of the data of the unit tests, used as main folder by the tests
+DIR_TEST_DATA=$(DIR_TOP)app/test/
+# first and last commands of the recipe that runs a sample: display its name, set the flag
+define SAMPLE_BEGIN
+@echo "== Test: $(notdir $@) ==========================="
+endef
+define SAMPLE_END
+@mkdir -p $(DIR_TESTED_FLAG)
+@touch $@
+endef
+.PHONY: all build test lint format clean clobber clean_flags clean_daemon list
+# run the samples listed in TEST_CASES
 all::
-# compile the samples without running them: no server and no configuration file required (used by CI)
+# compile all samples without running them
+# build, test and lint are used by CI: no server and no configuration file required
 build::
+# run the unit tests of the helper classes
+test::
+# check the format and the code
+lint::
+# format the code
+format::
 # list of test cases
 list:
 	@echo "Test individual case with:"
-	@for t in $(TEST_CASES);do echo "make $(DIR_TESTED_FLAG)$$t";done
+	@for t in $(TEST_CASES) $(OTHER_SAMPLES);do echo "make $(DIR_TESTED_FLAG)$$t";done
 # clean flags indicating test was run: force re-run of tests only
 clean_flags::
 	rm -f $(TEST_FLAGS)
-# simple clean: also the folders of the daemons started by the samples (configuration, output, logs)
+# delete flags, compiled files, and the folders of the daemons started by the samples (configuration, output, logs)
 clean:: clean_flags clean_daemon
 	rm -fr $(SYS_DIR_TMP)$(SDK_NAME_DAEMON).* $(SYS_DIR_TMP)aspera-scp-transfer*.log
 	rm -fr $(DIR_TESTED_FLAG)
-# clean all generated and compiled files
+# delete also installed dependencies and generated files: pristine state
 clobber:: clean
 # stop only the daemon started by the samples (other instances of transferd may run on the system):
 # compare the executable path exactly (pkill -f would also match the shell running this command)
@@ -60,8 +78,6 @@ $(GBL_FILE_SAMPLE): $(GBL_DIR_TMP).exists
 	@echo "Generating test file: $(GBL_FILE_SAMPLE)"
 	date > $(GBL_FILE_SAMPLE)
 	# dd if=/dev/zero of=$(GBL_FILE_SAMPLE) bs=1k count=3
-$(DIR_TESTED_FLAG):
-	mkdir -p $(DIR_TESTED_FLAG)
 # config file info https://developer.ibm.com/apis/catalog/aspera--aspera-transfer-sdk/Configuration%20File
 # download and extract transfer SDK
 $(SDK_FILES_REQUIRED): $(GBL_DIR_TMP).exists

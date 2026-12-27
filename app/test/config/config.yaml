@@ -1,0 +1,12 @@
+# configuration of the unit tests: see ../README.md
+misc:
+  level: info
+trsdk:
+  url: grpc://127.0.0.1:0
+  level: trace
+  ascp_level: trace
+section:
+  string: value
+  number: 10
+  "false": false
+  empty:

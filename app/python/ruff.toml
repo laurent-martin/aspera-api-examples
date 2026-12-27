@@ -1,0 +1,9 @@
+line-length = 120
+target-version = "py311"
+
+[format]
+quote-style = "single"
+
+[lint]
+# errors, imports order, naming, upgrades, simplifications, bugs
+select = ["E", "F", "W", "I", "N", "UP", "SIM", "B"]

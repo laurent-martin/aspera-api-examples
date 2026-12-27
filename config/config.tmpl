@@ -3,7 +3,6 @@ misc:
   platform: osx-arm64
   level: debug
   show_secrets: false
-  transfer_regular: true
 trsdk:
   url: grpc://127.0.0.1:0
   level: trace
@@ -32,17 +31,11 @@ cos:
   key: "<API_KEY>"
   crn: "<CRN>"
   auth: https://iam.cloud.ibm.com/identity/token
+  folder_upload: "/"
 coscreds:
   service_credential_file: "<SERVICE_CREDENTIAL_FILE>"
   bucket: "<BUCKET>"
   region: us-south
-faspex:
-  url: https://<FASPEX_HOST>/aspera/faspex
-  verify: true
-  username: "<USERNAME>"
-  password: "<PASSWORD>"
-  adminuser: "<ADMINUSER>"
-  adminpass: "<ADMIN_PASSWORD>"
 faspex5:
   url: https://<FASPEX5_HOST>/aspera/faspex
   verify: true

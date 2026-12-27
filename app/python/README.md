@@ -1,54 +1,34 @@
-# Laurent's API examples for Aspera using Python
+# Python examples
 
-Tested with Python 3 on macOS.
-
-This project provides code examples to use some IBM Aspera APIs
-and transfer files for various IBM Aspera products using Python.
-
-The sample code in `src` shows how to transfer files using:
-
-- IBM Aspera HSTS using SSH credentials, with the Transfer Daemon API only, without helper class: `minimal` (start here)
-- IBM Aspera HSTS using SSH credentials
-- IBM Aspera HSTS or Shares using Node credentials, using transfer spec v1 or v2
-- IBM Cloud Object Storage (COS) using IBM Cloud service credentials
-- IBM Aspera Faspex
-- IBM Aspera on Cloud using JWT and a private key
+Samples use `requests` for REST calls, and `grpcio` for the Transfer Daemon:
+refer to [`requirements.txt`](requirements.txt).
 
 ## Requirements
 
-### Unix-like
-
 - GNU make
-- Python 3.11+
+- Python 3.11 or newer: on Windows, <https://www.python.org/downloads/windows/>
 
-### Windows
+`make` creates a virtual environment in `.venv`, installs the packages in it,
+and generates the gRPC stub code from `transferd.proto` with `grpcio-tools`.
 
-Install Python 3.11 or newer: <https://www.python.org/downloads/windows/>
+To use the stub code provided in the SDK instead, comment out the line `PY_GRPC_SDK_DIR=` in the [`Makefile`](Makefile).
 
-## Quick start
+## Run the samples
 
-To run all Python sample programs at once, execute in this folder:
-
-```bash
-make
-```
-
-This will run sample programs with sample files using servers as configured in the config file.
-
-If you prefer to test a single application, you may configure only the appropriate section in the config file.
-Have a look at the [`Makefile`](Makefile) to check how the example is invoked.
-Then run only that example, for example to test `node`:
+First, create the [configuration file](../../README.md#configuration-file).
+Then, in this folder:
 
 ```bash
-make .tested/node
+make list             # names of the samples
+make .tested/server   # run one sample
+make                  # run all samples
 ```
 
-> [!NOTE]
-> If the daemon does not start, a previous instance may still be running: stop it with `make clean_daemon`,
-> and then run the sample again.
+To check the code, without server nor configuration file:
 
-By default, the gRPC client source files `transferd_pb2.py` and `transferd_pb2_grpc.py` are generated from `transferd.proto`.
-Alternatively, it is possible to use those files from the SDK: edit the `Makefile` and comment out the line `PY_GRPC_SDK_DIR=`.
+```bash
+make build test lint
+```
 
 ## Run a sample manually
 
@@ -59,7 +39,7 @@ Then, in this folder:
 
 ```bash
 source .venv/bin/activate
-PYTHONPATH=.venv/grpc_aspera:src python3 src/examples/faspex5.py /path/to/file
+PYTHONPATH=.venv/grpc_aspera:src python src/examples/faspex5.py /path/to/file
 ```
 
 Arguments are the files to transfer.
@@ -67,40 +47,22 @@ The main folder of the repository is found from the current folder: to use anoth
 
 In VS Code, the file [`.env`](../../.env) of the main folder sets the same variables.
 
-## Required external components
+## Structure of the samples
 
-When `make` is invoked (see [Quick start](#quick-start)), it creates a Python virtual environment in `.venv`
-and installs the required Python modules listed in [`src/requirements.txt`](src/requirements.txt).
+Python is the reference for the samples of the other languages. Each sample:
 
-Check the [`Makefile`](Makefile) for details.
+- reads the configuration file and sets up logs: `Configuration` ([`src/utils/configuration.py`](src/utils/configuration.py))
+- calls the application API to get a **transfer spec**: `Rest` ([`src/utils/rest.py`](src/utils/rest.py))
+- starts the Transfer Daemon and the transfer, and waits for its end:
+  `TransferClient.start_transfer_and_wait` ([`src/utils/transfer_client.py`](src/utils/transfer_client.py))
+- stops the daemon: `TransferClient.shutdown`
 
-## SDK Selection
+The sample `minimal` does not use `TransferClient`: read it first to see the calls of the Transfer Daemon API.
 
-The examples use the current Aspera SDK: [Transfer Daemon SDK](https://developer.ibm.com/apis/catalog?search=%22aspera%20transfer%20sdk%22).
-It **shall be used** for new developments.
+## IBM Cloud Object Storage
 
-The legacy [FASPManager API](https://developer.ibm.com/apis/catalog?search=%22fasp%20manager%20sdk%22) (`faspmanager`)
-is now deprecated and shall not be used for new developments.
+- `cos`: the Transfer Daemon gets the authorization with the API key (transfer spec V2). Start with this one.
+- `cos_node`: the sample gets the authorization with the Node API of Aspera Transfer Service (transfer spec V1).
+- `cos_transfers`: lists the last transfers of a bucket. It uses a file of service credentials (section `coscreds`).
 
-## Structure of examples
-
-Each sample program is structured like this:
-
-- read the configuration file and set up logging: `config = utils.configuration.Configuration()` (`src/utils/configuration.py`)
-- start the Transfer Daemon and connect to it:
-  `transfer_client = utils.transfer_client.TransferClient(config).startup()` (`src/utils/transfer_client.py`)
-- get URLs, credentials, and other parameters from the configuration file: `config.param('<section>', '<parameter>')`
-- call the application API to build a **transfer spec**: `utils.rest.Rest` (`src/utils/rest.py`)
-- start the transfer and wait for its completion: `transfer_client.start_transfer_and_wait(transfer_spec)`
-- stop the daemon: `transfer_client.shutdown()`
-
-## Known Transfer Daemon SDK Issues
-
-Transfer fails if `http_fallback` is `True`.
-
-## COS official documentation for Aspera SDK
-
-<https://cloud.ibm.com/docs/cloud-object-storage?topic=cloud-object-storage-aspera>
-
-Uncomment lines in `cos.py` to use a service credential file (section `coscreds`)
-instead of individual parameters (section `cos`).
+See [Using Aspera high-speed transfer](https://cloud.ibm.com/docs/cloud-object-storage?topic=cloud-object-storage-aspera).

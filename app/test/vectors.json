@@ -1,0 +1,153 @@
+{
+  "mask_secrets": [
+    {
+      "name": "JSON password",
+      "input": "{\"user\": \"john\", \"remote_password\": \"<PASSWORD>\", \"port\": 33001}",
+      "expected": "{\"user\": \"john\", \"remote_password\": \"***\", \"port\": 33001}"
+    },
+    {
+      "name": "compact JSON, several secrets",
+      "input": "{\"token\":\"<TOKEN>\",\"client_secret\":\"<CLIENT_SECRET>\",\"id\":\"1\"}",
+      "expected": "{\"token\":\"***\",\"client_secret\":\"***\",\"id\":\"1\"}"
+    },
+    {
+      "name": "names of API keys",
+      "input": "{\"api_key\": \"<API_KEY>\", \"apikey\": \"<API_KEY>\", \"access_key\": \"visible\"}",
+      "expected": "{\"api_key\": \"***\", \"apikey\": \"***\", \"access_key\": \"visible\"}"
+    },
+    {
+      "name": "case-insensitive",
+      "input": "{\"Authorization\": \"Basic <PASSWORD>\"}",
+      "expected": "{\"Authorization\": \"***\"}"
+    },
+    {
+      "name": "escaped characters in the secret",
+      "input": "{\"password\": \"<PASS\\\"WORD\\\\>\", \"next\": \"visible\"}",
+      "expected": "{\"password\": \"***\", \"next\": \"visible\"}"
+    },
+    {
+      "name": "empty and null values",
+      "input": "{\"password\": \"\", \"token\": null, \"next\": \"visible\"}",
+      "expected": "{\"password\": \"\", \"token\": null, \"next\": \"visible\"}"
+    },
+    {
+      "name": "header of transfer spec V2, key first",
+      "input": "{\"headers\": [{\"key\": \"Authorization\", \"value\": \"Basic <PASSWORD>\"}]}",
+      "expected": "{\"headers\": [{\"key\": \"Authorization\", \"value\": \"***\"}]}"
+    },
+    {
+      "name": "header of transfer spec V2, value first",
+      "input": "{\"headers\":[{\"value\":\"Basic <PASSWORD>\",\"key\":\"Authorization\"}]}",
+      "expected": "{\"headers\":[{\"value\":\"***\",\"key\":\"Authorization\"}]}"
+    },
+    {
+      "name": "other header of transfer spec V2",
+      "input": "{\"key\": \"Accept\", \"value\": \"visible\"}",
+      "expected": "{\"key\": \"Accept\", \"value\": \"visible\"}"
+    },
+    {
+      "name": "form parameters",
+      "input": "client_id=visible&assertion=<PRIVATE_KEY>&client_secret=<CLIENT_SECRET>&apikey=<API_KEY>&scope=visible",
+      "expected": "client_id=visible&assertion=***&client_secret=***&apikey=***&scope=visible"
+    },
+    {
+      "name": "XML",
+      "input": "<AccessKey><Id>visible</Id><Secret>hidden</Secret></AccessKey>",
+      "expected": "<AccessKey><Id>visible</Id><Secret>***</Secret></AccessKey>"
+    },
+    {
+      "name": "text without secret",
+      "input": "Transfer: RUNNING 12.3 Mbps",
+      "expected": "Transfer: RUNNING 12.3 Mbps"
+    }
+  ],
+  "basic_authorization": [
+    { "username": "john", "password": "<PASSWORD>", "expected": "Basic am9objo8UEFTU1dPUkQ+" },
+    { "username": "é", "password": "ü", "expected": "Basic w6k6w7w=" }
+  ],
+  "add_sources": [
+    {
+      "name": "transfer spec V1",
+      "files": ["/folder/file1", "file2"],
+      "t_spec": { "direction": "send" },
+      "path": "paths",
+      "expected": { "direction": "send", "paths": [{ "source": "/folder/file1" }, { "source": "file2" }] }
+    },
+    {
+      "name": "transfer spec V2",
+      "files": ["file1"],
+      "t_spec": { "assets": { "destination_root": "/" } },
+      "path": "assets.paths",
+      "expected": { "assets": { "destination_root": "/", "paths": [{ "source": "file1" }] } }
+    },
+    {
+      "name": "existing list is replaced",
+      "files": ["file1"],
+      "t_spec": { "paths": [{ "source": "other" }] },
+      "path": "paths",
+      "expected": { "paths": [{ "source": "file1" }] }
+    },
+    {
+      "name": "missing parent",
+      "files": ["file1"],
+      "t_spec": {},
+      "path": "assets.paths",
+      "error": "Invalid path in transfer spec: assets.paths"
+    }
+  ],
+  "ascp_level": [
+    { "level": "info", "expected": 0 },
+    { "level": "debug", "expected": 1 },
+    { "level": "trace", "expected": 2 },
+    { "level": "other", "error": "Invalid ascp level: other" }
+  ],
+  "read_port_file": [
+    { "name": "no file", "files": {}, "expected": null },
+    { "name": "other file", "files": { "transferd.pid": "10" }, "expected": null },
+    { "name": "file not written yet", "files": { "transferd.50000.optport": "" }, "expected": null },
+    { "name": "port", "files": { "transferd.50000.optport": "50000" }, "expected": 50000 },
+    { "name": "not a number", "files": { "transferd.50000.optport": "abc" }, "error": "No port in file" },
+    {
+      "name": "several files",
+      "files": { "transferd.50000.optport": "50000", "transferd.50001.optport": "50001" },
+      "error": "Several port files in"
+    }
+  ],
+  "transfer_spec_from_setup": [
+    {
+      "name": "transfer spec",
+      "response": { "transfer_specs": [{ "transfer_spec": { "direction": "send" } }] },
+      "expected": { "direction": "send" }
+    },
+    {
+      "name": "error of the transfer request",
+      "response": { "transfer_specs": [{ "error": { "code": 1, "user_message": "Not allowed" } }] },
+      "error": "Node API error: Not allowed"
+    },
+    {
+      "name": "error of the request",
+      "response": { "error": { "code": 1, "user_message": "Not allowed" } },
+      "error": "Node API error: Not allowed"
+    },
+    { "name": "empty object", "response": {}, "error": "No transfer spec in Node API response" },
+    { "name": "no data", "response": null, "error": "No transfer spec in Node API response" },
+    { "name": "empty list", "response": { "transfer_specs": [] }, "error": "No transfer spec in Node API response" }
+  ],
+  "param": [
+    { "section": "section", "name": "string", "expected": "value" },
+    { "section": "section", "name": "string", "default": "other", "expected": "value" },
+    { "section": "section", "name": "missing", "default": "other", "expected": "other" },
+    { "section": "section", "name": "missing", "error": "Configuration parameter not found: section.missing" },
+    { "section": "section", "name": "empty", "error": "Configuration parameter not found: section.empty" },
+    { "section": "missing", "name": "string", "error": "Configuration parameter not found: missing.string" }
+  ],
+  "param_bool": [
+    { "section": "section", "name": "false", "default": true, "expected": false },
+    { "section": "section", "name": "missing", "default": true, "expected": true }
+  ],
+  "get_path": [
+    { "name": "main_config", "expected_end": "config/config.yaml" },
+    { "name": "missing_file", "error": "File not found: " },
+    { "name": "other", "error": "Path not found in config/paths.yaml: other" }
+  ]
+}

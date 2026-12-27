@@ -1,101 +1,119 @@
 #!/usr/bin/env python3
-# laurent.martin.aspera@fr.ibm.com
-# Aspera on Cloud
-# Send a package to shared inbox (name in config file) in given workspace (name in config file)
-import utils.configuration
-import utils.transfer_client
-import utils.rest
-import logging as log
-import uuid
+"""
+Aspera on Cloud (AoC): send a package with local files to a shared inbox of a workspace.
+"""
+
 import base64
+import logging as log
 
-# AoC API base URL: https://developer.ibm.com/apis/catalog?search=%22aspera%20on%20cloud%20api%22
-AOC_API_V1_BASE_URL = 'https://api.ibmaspera.com/api/v1'
-AOC_OAUTH_AUDIENCE = 'https://api.asperafiles.com/api/v1/oauth2/token'
+from utils.configuration import Configuration
+from utils.rest import Rest
+from utils.transfer_client import TransferClient
 
-# name of package to send
-package_name = 'sample package Python'
-
+# API of AoC: https://developer.ibm.com/apis/catalog?search=%22aspera%20on%20cloud%20api%22
+AOC_API_URL = 'https://api.ibmaspera.com/api/v1'
+AOC_TOKEN_AUDIENCE = 'https://api.asperafiles.com/api/v1/oauth2/token'
+PACKAGE_NAME = 'Sample package'
 # number of parallel transfer sessions (typically, 1)
-transfer_sessions = 1
+TRANSFER_SESSIONS = 1
+# files of at least this size, in bytes, are split between sessions
+MULTI_SESSION_THRESHOLD = 500000
 
-config = utils.configuration.Configuration()
-transfer_client = utils.transfer_client.TransferClient(config).startup()
+
+def lookup_by_name(aoc_api, endpoint, name, query=None):
+    """
+    Find a resource of AoC by its name.
+
+    :param aoc_api: REST client of AoC
+    :param endpoint: type of resource: `workspaces`, `dropboxes`...
+    :param name: name of the resource
+    :param query: additional query parameters, or none
+    :return: information about the resource
+    """
+    resources = aoc_api.read(endpoint, {**(query or {}), 'q': name})
+    if len(resources) != 1:
+        raise RuntimeError(f'Found {len(resources)} {endpoint} for {name}')
+    return resources[0]
 
 
-def generate_cookie(app: str, user_name: str, user_id: str) -> str:
-    '''
+def generate_cookie(app, user_name, user_id):
+    """
     Generate the transfer cookie of AoC, that identifies the application and the user.
 
     :param app: AoC application, e.g. `packages`
     :param user_name: name of the user
     :param user_id: identifier of the user: email
     :return: cookie
-    '''
-    encoded_app = base64.b64encode(app.encode('utf-8')).decode('utf-8')
-    encoded_user_name = base64.b64encode(user_name.encode('utf-8')).decode('utf-8')
-    encoded_user_id = base64.b64encode(user_id.encode('utf-8')).decode('utf-8')
-    return f"aspera.aoc:{encoded_app}:{encoded_user_name}:{encoded_user_id}"
+    """
+    encoded = [base64.b64encode(value.encode()).decode() for value in (app, user_name, user_id)]
+    return ':'.join(['aspera.aoc', *encoded])
 
+
+config = Configuration()
+transfer_client = TransferClient(config)
 
 try:
-    aoc_api = utils.rest.Rest(AOC_API_V1_BASE_URL)
-    aoc_api.setAuthBearer({
-        'token_url': f'{AOC_API_V1_BASE_URL}/oauth2/{config.param("aoc", "org")}/token',
-        'key_pem_path': config.param('aoc', 'private_key'),
-        'client_id': config.param('aoc', 'client_id'),
-        'client_secret': config.param('aoc', 'client_secret'),
-        'iss': config.param('aoc', 'client_id'),
-        'aud': AOC_OAUTH_AUDIENCE,
-        'sub': config.param('aoc', 'user_email'),
-        'org': config.param('aoc', 'org'),
-    })
-    aoc_api.setDefaultScope('user:all')
+    aoc_api = Rest(AOC_API_URL)
+    aoc_api.set_auth_bearer(
+        {
+            'token_url': f'{AOC_API_URL}/oauth2/{config.param("aoc", "org")}/token',
+            'key_pem_path': config.param('aoc', 'private_key'),
+            'client_id': config.param('aoc', 'client_id'),
+            'client_secret': config.param('aoc', 'client_secret'),
+            'iss': config.param('aoc', 'client_id'),
+            'aud': AOC_TOKEN_AUDIENCE,
+            'sub': config.param('aoc', 'user_email'),
+            'org': config.param('aoc', 'org'),
+        }
+    )
+    aoc_api.set_default_scope('user:all')
 
-    # get my user information (get my name, etc...)
     log.info('Getting user information')
     user_info = aoc_api.read('self')
 
-    # get workspace information
-    workspace_name = config.param('aoc', 'workspace')
-    log.info(f'Getting workspace: {workspace_name}')
-    response_data = aoc_api.read('workspaces', params={'q': workspace_name})
-    if len(response_data) != 1:
-        raise Exception(f'Found {len(response_data)} workspaces for {workspace_name}')
-    workspace_info = response_data[0]
+    log.info('Getting workspace')
+    workspace_info = lookup_by_name(aoc_api, 'workspaces', config.param('aoc', 'workspace'))
 
-    # Get dropbox information (shared inbox name in config file)
-    shared_inbox_name = config.param('aoc', 'shared_inbox')
-    log.info(f'Getting shared inbox: {shared_inbox_name}')
-    response_data = aoc_api.read('dropboxes', params={'current_workspace_id': workspace_info['id'], 'q': shared_inbox_name})
-    if len(response_data) != 1:
-        raise Exception(f'Found {len(response_data)} shared inboxes for {shared_inbox_name}')
-    dropbox_info = response_data[0]
+    # a shared inbox is a `dropbox` in the API
+    log.info('Getting shared inbox')
+    dropbox_info = lookup_by_name(
+        aoc_api, 'dropboxes', config.param('aoc', 'shared_inbox'), {'current_workspace_id': workspace_info['id']}
+    )
 
-    # Create a new package (this allocates a reception folder on package storage)
-    # `sent` and `transfers_expected` could also be added on a later call with PUT packages/{package_info["id"]}
+    # this allocates a folder for the package on the storage
     log.info('Creating package')
-    package_info = aoc_api.create('packages', {
-        'workspace_id': workspace_info['id'],
-        'recipients': [{'id': dropbox_info['id'], 'type': 'dropbox'}],
-        'name': package_name,
-        'note': 'My package note',
-        'sent': True,
-        'transfers_expected': transfer_sessions,
-    })
+    package_info = aoc_api.create(
+        'packages',
+        {
+            'workspace_id': workspace_info['id'],
+            'recipients': [{'id': dropbox_info['id'], 'type': 'dropbox'}],
+            'name': PACKAGE_NAME,
+            'note': 'My package note',
+            'sent': True,
+            'transfers_expected': TRANSFER_SESSIONS,
+        },
+    )
 
-    #  get node information for the node on which package must be created
+    # the node is the HSTS of the package
     log.info('Getting node information')
     node_info = aoc_api.read(f'nodes/{package_info["node_id"]}')
 
-    # Note: generate a bearer token for the node on which package was created
+    # AoC does not provide the transfer spec: the client builds it, with a bearer token for the node
     # tags of the transfer spec:
     # - `node`: mandatory, HSTS authorizes the bearer token for this access key and folder
     # - `app`, `files`: mandatory, AoC links the transfer to the package
     # - `usage_id`, `xfer_retry`: optional
+    log.info('Getting transfer spec')
     t_spec = {
         'direction': 'send',
-        'token': aoc_api.getBearerTokenAuthorization(f"node.{node_info['access_key']}:user:all"),
+        'remote_host': node_info['host'],
+        'remote_user': 'xfer',
+        'ssh_port': 33001,
+        'fasp_port': 33001,
+        'token': aoc_api.bearer_authorization(f'node.{node_info["access_key"]}:user:all'),
+        'cookie': generate_cookie('packages', user_info['name'], user_info['email']),
+        'create_dir': True,
+        'target_rate_kbps': 100000,
         'tags': {
             'aspera': {
                 'app': 'packages',
@@ -112,28 +130,16 @@ try:
                     'access_key': node_info['access_key'],
                     'file_id': package_info['contents_file_id'],
                 },
-                'usage_id': f"aspera.files.workspace.{workspace_info['id']}",
+                'usage_id': f'aspera.files.workspace.{workspace_info["id"]}',
                 'xfer_retry': 3600,
-            }
+            },
         },
-        'remote_host': node_info['host'],
-        'remote_user': 'xfer',
-        'ssh_port': 33001,
-        'fasp_port': 33001,
-        'cookie': generate_cookie('packages', user_info['name'], user_info['email']),
-        'create_dir': True,
-        'target_rate_kbps': 100000,
-        'paths': []
     }
-
-    if transfer_sessions != 1:
-        t_spec['multi_session'] = transfer_sessions
-        t_spec['multi_session_threshold'] = 500000
-
-    # add file list in transfer spec
+    if TRANSFER_SESSIONS != 1:
+        t_spec['multi_session'] = TRANSFER_SESSIONS
+        t_spec['multi_session_threshold'] = MULTI_SESSION_THRESHOLD
     config.add_sources(t_spec, 'paths')
 
-    # Finally send files to package folder on server
     log.info('Uploading files')
     transfer_client.start_transfer_and_wait(t_spec)
 finally:

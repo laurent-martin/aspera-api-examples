@@ -1,0 +1,4 @@
+# paths of the unit tests: see ../README.md
+main_config: config/config.yaml
+sdk_daemon: config/paths.yaml
+missing_file: config/does_not_exist
