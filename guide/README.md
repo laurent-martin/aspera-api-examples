@@ -1094,6 +1094,8 @@ and detailed in [A2](#a2--aspera-transfer-token-authorization) and [A3](#a3--asp
 If a token is provided and SSH is used for transport, the transfer user must have Aspera SSH public key authentication enabled.
 In this case, SSH authentication relies on public keys,
 while the corresponding private keys are embedded in the SDK or client applications.
+These private keys are the same for all clients: the token gives the authorization, not the key.
+A client can also use its own key: see [Dynamic SSH keys](#dynamic-ssh-keys).
 
 ### Choosing the Right Token Type
 
@@ -1134,6 +1136,60 @@ Choosing the wrong one is a common source of integration failures.
 - You have programmatic access to an Access Key and need a lightweight token without calling `*_setup`
   or generating bearer tokens.
 - You are in a controlled environment where the Access Key itself provides sufficient access scoping.
+
+### Dynamic SSH keys
+
+With a token over SSH, a client can use **its own key pair** instead of the private key shared by all Aspera clients.
+The private key never leaves the client.
+The public key is registered on the HSTS with the Node API, before the transfer, and expires automatically.
+The token is still required: the key only opens the SSH connection.
+
+This applies only to transfers over SSH: a WebSocket session does not use an SSH key.
+It requires HSTS 4.4.6 or later, and it is disabled by default.
+To enable it (`aspera.conf` and SSH server), see
+[Configuring SSH dynamic keys](https://www.ibm.com/docs/en/ahts/4.4.x?topic=iu-configuring-ssh-dynamic-keys).
+
+There are two ways to register the public key:
+
+| Node API call | Field | Typical use | If the feature is disabled |
+|---|---|---|---|
+| `POST /files/upload_setup`<br/>`POST /files/download_setup` | `client_pubkey`, in `transfer_request` | [A2](#a2--aspera-transfer-token-authorization): the web app registers the key of the client when it requests the token | No error: `client_pubkey` is absent from the returned transfer spec |
+| `POST /public_keys` | `public_key` | [A3](#a3--aspera-bearer-token-authorization), or a Basic token: the client registers its key itself | Error `400`: `Dynamic SSH key feature disabled on server` |
+
+The key must be in **OpenSSH format** (`ssh-rsa AAAA...`, `ecdsa-sha2-nistp521 AAAA...`, `ssh-ed25519 AAAA...`):
+PEM is refused.
+
+> **Note:** Use the field names of the table.
+> The field `public_keys` is refused by `POST /public_keys`, and ignored without error by `*_setup` (tested with HSTS 4.4.9).
+
+Example with an access key:
+
+```shell
+# 1. generate a key pair for this client
+ssh-keygen -t ecdsa -b 521 -m PEM -N '' -f client_key
+# 2. register the public key
+curl -u '<ACCESS_KEY_ID>:<ACCESS_KEY_SECRET>' -H 'Content-Type: application/json' \
+  -d "{\"public_key\":\"$(cat client_key.pub)\"}" https://<HSTS_ADDRESS>/public_keys
+# 3. start the transfer with the token and the private key of the client: ascp -i client_key ...
+```
+
+In the setup flow, the web app only has to forward the public key of the client:
+
+```mermaid
+sequenceDiagram
+    participant C as Client App
+    participant S as Server App
+    participant H as HSTS
+    C->>C: generates a key pair
+    C->>S: app API call, with the public key
+    S->>H: POST /files/upload_setup with client_pubkey (Node API)
+    H->>H: registers the public key, generates the ATx token
+    H-->>S: transfer spec with token and client_pubkey
+    S-->>C: transfer spec
+    C->>H: FASP transfer with the token and the private key (ascp)
+```
+
+Register the key before each transfer: a key registered earlier may have expired.
 
 ### A1- SSH Authentication
 
@@ -1936,6 +1992,7 @@ If a transfer works with `ascp` or `ascli` and not in your code, compare the two
 | The session starts, then no data moves, or it ends on a timeout | The UDP port (`fasp_port`, `33001` by default) is blocked by a firewall | Open UDP in both directions between client and server. The TCP port (`ssh_port`) works, so authentication succeeds: the problem is only on UDP |
 | Authentication error with a token | Wrong token type for the API, token generated for another access key or node, or expired token | See [Choosing the Right Token Type](#choosing-the-right-token-type). Do not mix a token of one type with the file addressing of another (path for ATx, file ID for bearer) |
 | Authentication error with a token, while SSH works | The transfer user does not accept token authentication over SSH | Enable Aspera SSH public key authentication for the transfer user (see [Transfer authentication and authorization](#transfer-authentication-and-authorization)) |
+| Authentication error with a [dynamic SSH key](#dynamic-ssh-keys) | The key is not registered or has expired, or the SSH server does not look up registered keys | Check that the registration returned `201`, or that `client_pubkey` is in the returned transfer spec. Then check `AuthorizedKeysCommand` in the configuration of the SSH server that listens on `ssh_port` |
 | HTTP Gateway or WebSocket session refused | These need a token: SSH credentials do not work | Use token authorization (see [A1](#a1--ssh-authentication)) |
 | The transfer starts then fails with a permission or access error | The destination is outside the docroot or storage root, the user cannot write there, or (bearer token) no permission was granted on the folder | Check the docroot or access key, the transfer user, and `POST /permissions` for the bearer token (see [A3](#a3--aspera-bearer-token-authorization)) |
 | `401` from `/auth/token` of Faspex | API client not set up, public key not configured for the user, or wrong `sub` | Check the client ID and secret, and that `sub` is `user:<USERNAME>` (see [Faspex](#faspex)) |
