@@ -25,7 +25,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	verify, err := config.ParamBool("node", "verify", true)
+	verify, err := config.Verify("node")
 	if err != nil {
 		return err
 	}

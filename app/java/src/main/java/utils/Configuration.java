@@ -21,11 +21,13 @@ import java.util.regex.Pattern;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import org.yaml.snakeyaml.Yaml;
+import org.yaml.snakeyaml.error.MarkedYAMLException;
 
 /**
  * Configuration of the samples.
  *
  * <p>It has the parameters of the configuration file, the files to transfer from the command line, and sets up logs.
+ * The configuration file is the one of {@code ascli}: it has one preset (section) for each server.
  */
 public final class Configuration {
     private static final Logger LOGGER = Logger.getLogger(Configuration.class.getName());
@@ -35,6 +37,13 @@ public final class Configuration {
     private static final String PATHS_FILE_REL = "config/paths.yaml";
     // extension of the executables on Windows
     private static final String EXE_EXTENSION = ".exe";
+    // section of the configuration file with the name of the default preset of each product
+    private static final String DEFAULT_PRESETS_SECTION = "default";
+    // special values of `ascli`: `@<type>:<value>`, only the content of a file is supported here
+    private static final Pattern SPECIAL_VALUE_REGEX = Pattern.compile("@[a-z0-9]*:");
+    private static final String FILE_VALUE_PREFIX = "@file:";
+    // start of a path in the home folder of the user
+    private static final List<String> HOME_PREFIXES = List.of("~/", "~\\");
     // environment variable with the main folder of the repository, optional
     private static final String DIR_TOP_VAR = "DIR_TOP";
     // values of `misc.level` in the configuration file
@@ -71,7 +80,8 @@ public final class Configuration {
     private final List<String> fileList;
     private final Path topFolder;
     private final Map<String, String> paths;
-    private final Map<String, Map<String, Object>> config;
+    private final Map<String, Object> defaults;
+    private final Map<String, Object> config;
     private final Path logFolder;
 
     /**
@@ -87,13 +97,14 @@ public final class Configuration {
         }
         topFolder = findTopFolder();
         paths = readYaml(topFolder.resolve(PATHS_FILE_REL));
+        defaults = readYaml(getPath("default_config"));
         config = readYaml(getPath("main_config"));
         logFolder = Path.of(System.getProperty("java.io.tmpdir"));
-        String levelName = param("misc", "level", "info");
+        String levelName = param("misc", "level");
         if (!LOG_LEVELS.containsKey(levelName)) {
             throw new IllegalArgumentException("Invalid log level: " + levelName);
         }
-        showSecrets = paramBool("misc", "show_secrets", false);
+        showSecrets = paramBool("misc", "show_secrets", null);
         setupLogs(LOG_LEVELS.get(levelName));
     }
 
@@ -107,50 +118,77 @@ public final class Configuration {
     }
 
     /**
-     * Get a parameter from the configuration file.
+     * Get a mandatory parameter from the configuration file, else from the default settings of the samples.
      *
-     * @param section section in the configuration file
-     * @param name name of the parameter in the section, that is mandatory
+     * <p>The parameters of a product are in its default preset of {@code ascli}, else in the section with its name.
+     *
+     * @param section product: {@code server}, {@code node}, {@code faspex5}..., or section with settings of the samples
+     * @param name name of the parameter, with a dot if it is in a sub-section
      * @return value of the parameter
+     * @throws IOException if the value is a file that cannot be read
      */
-    public String param(String section, String name) {
+    public String param(String section, String name) throws IOException {
         return param(section, name, null);
     }
 
     /**
-     * Get a parameter from the configuration file.
+     * Get a parameter from the configuration file, else from the default settings of the samples.
      *
-     * @param section section in the configuration file
-     * @param name name of the parameter in the section
+     * <p>The parameters of a product are in its default preset of {@code ascli}, else in the section with its name.
+     *
+     * @param section product: {@code server}, {@code node}, {@code faspex5}..., or section with settings of the samples
+     * @param name name of the parameter, with a dot if it is in a sub-section
      * @param defaultValue value if the parameter is not set, else the parameter is mandatory
      * @return value of the parameter
+     * @throws IOException if the value is a file that cannot be read
      */
-    public String param(String section, String name, String defaultValue) {
+    public String param(String section, String name, String defaultValue) throws IOException {
         return value(section, name, defaultValue).toString();
     }
 
     /**
-     * Get a boolean parameter from the configuration file.
+     * Get a boolean parameter, as {@code param}.
      *
-     * @param section section in the configuration file
-     * @param name name of the parameter in the section
+     * @param section product, or section with settings of the samples
+     * @param name name of the parameter, with a dot if it is in a sub-section
      * @param defaultValue value if the parameter is not set, else the parameter is mandatory
      * @return value of the parameter
+     * @throws IOException if the value is a file that cannot be read
      */
-    public boolean paramBool(String section, String name, Boolean defaultValue) {
-        return (Boolean) value(section, name, defaultValue);
+    public boolean paramBool(String section, String name, Boolean defaultValue) throws IOException {
+        if (value(section, name, defaultValue) instanceof Boolean value) {
+            return value;
+        }
+        throw new IllegalArgumentException("Invalid configuration parameter: " + section + "." + name);
     }
 
     /**
-     * Get an integer parameter from the configuration file.
+     * Get an integer parameter, as {@code param}.
      *
-     * @param section section in the configuration file
-     * @param name name of the parameter in the section
+     * @param section product, or section with settings of the samples
+     * @param name name of the parameter, with a dot if it is in a sub-section
      * @param defaultValue value if the parameter is not set, else the parameter is mandatory
      * @return value of the parameter
+     * @throws IOException if the value is a file that cannot be read
      */
-    public int paramInt(String section, String name, Integer defaultValue) {
-        return (Integer) value(section, name, defaultValue);
+    public int paramInt(String section, String name, Integer defaultValue) throws IOException {
+        if (value(section, name, defaultValue) instanceof Integer value) {
+            return value;
+        }
+        throw new IllegalArgumentException("Invalid configuration parameter: " + section + "." + name);
+    }
+
+    /**
+     * Tell if the certificate of the server must be verified: yes, unless the preset has the option {@code insecure}.
+     *
+     * <p>The name of this option of {@code ascli} is {@code insecure} or {@code tls.insecure}, depending on the version.
+     *
+     * @param section product: {@code node}, {@code faspex5}...
+     * @return false for development servers with a self-signed certificate
+     * @throws IOException if the value is a file that cannot be read
+     */
+    public boolean verify(String section) throws IOException {
+        return !(paramBool(section, "insecure", false) || paramBool(section, "tls.insecure", false));
     }
 
     /**
@@ -198,6 +236,23 @@ public final class Configuration {
             sources.put(new JSONObject().put("source", file));
         }
         node.put(keys[last], sources);
+    }
+
+    /**
+     * Read a text file, for example a private key.
+     *
+     * @param path path of the file, {@code ~} is the home folder of the user
+     * @return content of the file
+     * @throws IOException if the file does not exist or cannot be read
+     */
+    public static String readFile(String path) throws IOException {
+        Path filePath = HOME_PREFIXES.stream().anyMatch(path::startsWith)
+                ? Path.of(System.getProperty("user.home"), path.substring(2))
+                : Path.of(path);
+        if (!Files.isRegularFile(filePath)) {
+            throw new FileNotFoundException("File not found: " + filePath);
+        }
+        return Files.readString(filePath);
     }
 
     /**
@@ -260,21 +315,50 @@ public final class Configuration {
     }
 
     /**
-     * Get the value of a parameter from the configuration file.
+     * Get the value of a parameter, of any type: see {@code param}.
      *
-     * @param section section in the configuration file
-     * @param name name of the parameter in the section
+     * @param section product, or section with settings of the samples
+     * @param name name of the parameter, with a dot if it is in a sub-section
      * @param defaultValue value if the parameter is not set, else the parameter is mandatory
      * @return value of the parameter
+     * @throws IOException if the value is a file that cannot be read
      */
-    private Object value(String section, String name, Object defaultValue) {
-        Map<String, Object> parameters = config.get(section);
-        Object value = parameters == null ? null : parameters.get(name);
+    private Object value(String section, String name, Object defaultValue) throws IOException {
+        Object preset = findValue(config, DEFAULT_PRESETS_SECTION, section);
+        Object value = findValue(config, preset == null ? section : preset.toString(), name);
+        if (value == null) {
+            value = findValue(defaults, section, name);
+        }
         if (value == null) {
             value = defaultValue;
         }
         if (value == null) {
             throw new NoSuchElementException("Configuration parameter not found: " + section + "." + name);
+        }
+        if (value instanceof String text && SPECIAL_VALUE_REGEX.matcher(text).lookingAt()) {
+            if (!text.startsWith(FILE_VALUE_PREFIX)) {
+                throw new IllegalArgumentException("Special value not supported: " + section + "." + name);
+            }
+            return readFile(text.substring(FILE_VALUE_PREFIX.length()));
+        }
+        return value;
+    }
+
+    /**
+     * Find a value in the content of a configuration file.
+     *
+     * @param config content of the configuration file
+     * @param section name of the section
+     * @param name name of the parameter, with a dot if it is in a sub-section
+     * @return value, or null if not found
+     */
+    private static Object findValue(Map<String, Object> config, String section, String name) {
+        Object value = config.get(section);
+        for (String key : name.split("\\.")) {
+            if (!(value instanceof Map<?, ?> parameters)) {
+                return null;
+            }
+            value = parameters.get(key);
         }
         return value;
     }
@@ -311,6 +395,8 @@ public final class Configuration {
     /**
      * Read a YAML file.
      *
+     * <p>The error of the YAML library has the content of the line, maybe a secret: display only its number.
+     *
      * @param <T> type of the content
      * @param file path of the file
      * @return content of the file
@@ -319,6 +405,9 @@ public final class Configuration {
     private static <T> T readYaml(Path file) throws IOException {
         try (Reader reader = Files.newBufferedReader(file)) {
             return new Yaml().load(reader);
+        } catch (MarkedYAMLException e) {
+            throw new IllegalArgumentException(
+                    "Invalid YAML file: " + file + ", line " + (e.getProblemMark().getLine() + 1));
         }
     }
 

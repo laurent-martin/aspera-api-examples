@@ -4,7 +4,6 @@
 
 #include <boost/beast/http/verb.hpp>
 #include <boost/json.hpp>
-#include <filesystem>
 #include <map>
 #include <optional>
 #include <string>
@@ -22,11 +21,6 @@ using StringMap = std::map<std::string, std::string>;
 /// @param value JSON value, e.g. an identifier: string or number
 /// @return content of the string, or value in JSON
 std::string to_text(const json::value& value);
-
-/// @brief Read a text file.
-/// @param path path of the file
-/// @return content of the file
-std::string read_file(const std::filesystem::path& path);
 
 /// @brief Simple REST client, with Basic or OAuth 2 JWT Bearer authentication.
 class Rest {
@@ -48,8 +42,8 @@ public:
     /// @param password password
     void set_auth_basic(const std::string& username, const std::string& password);
 
-    /// @brief Use OAuth 2 Bearer authentication, with a JWT signed with a private key.
-    /// @param auth_data `token_url`, `key_pem_path`, `client_id`, `client_secret`, `iss`, `aud`, `sub` (and `org`)
+    /// @brief Use OAuth 2 Bearer authentication, with a JWT signed with a private key (PEM).
+    /// @param auth_data `token_url`, `private_key`, `client_id`, `client_secret`, `iss`, `aud`, `sub` (and `org`)
     void set_auth_bearer(const StringMap& auth_data);
 
     /// @brief Generate a bearer token, and use it for all subsequent requests.

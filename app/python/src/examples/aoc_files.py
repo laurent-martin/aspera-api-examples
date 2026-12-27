@@ -5,6 +5,7 @@ Aspera on Cloud (AoC): upload files to the home folder of a workspace (applicati
 
 import base64
 import logging as log
+from urllib.parse import urlparse
 
 from utils.configuration import Configuration
 from utils.rest import Rest
@@ -48,17 +49,19 @@ config = Configuration()
 transfer_client = TransferClient(config)
 
 try:
+    # URL of the organization: https://<ORG>.ibmaspera.com
+    organization = urlparse(config.param('aoc', 'url')).hostname.split('.')[0]
     aoc_api = Rest(AOC_API_URL)
     aoc_api.set_auth_bearer(
         {
-            'token_url': f'{AOC_API_URL}/oauth2/{config.param("aoc", "org")}/token',
-            'key_pem_path': config.param('aoc', 'private_key'),
+            'token_url': f'{AOC_API_URL}/oauth2/{organization}/token',
+            'private_key': config.param('aoc', 'private_key'),
             'client_id': config.param('aoc', 'client_id'),
             'client_secret': config.param('aoc', 'client_secret'),
             'iss': config.param('aoc', 'client_id'),
             'aud': AOC_TOKEN_AUDIENCE,
-            'sub': config.param('aoc', 'user_email'),
-            'org': config.param('aoc', 'org'),
+            'sub': config.param('aoc', 'username'),
+            'org': organization,
         }
     )
     aoc_api.set_default_scope('user:all')

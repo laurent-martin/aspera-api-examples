@@ -111,11 +111,11 @@ internal static class Faspex5Remote
 
         var faspexUrl = config.Param("faspex5", "url");
         using var faspexApi = new Rest($"{faspexUrl}{FaspexApiPath}");
-        faspexApi.SetVerify(config.ParamBool("faspex5", "verify", true));
+        faspexApi.SetVerify(config.Verify("faspex5"));
         faspexApi.SetAuthBearer(new Dictionary<string, string>
         {
             ["token_url"] = $"{faspexUrl}{FaspexTokenPath}",
-            ["key_pem_path"] = config.Param("faspex5", "private_key"),
+            ["private_key"] = config.Param("faspex5", "private_key"),
             ["client_id"] = config.Param("faspex5", "client_id"),
             ["client_secret"] = config.Param("faspex5", "client_secret"),
             ["iss"] = config.Param("faspex5", "client_id"),

@@ -31,10 +31,10 @@ async fn main() -> Result<()> {
 async fn run(config: &Configuration, transfer_client: &mut TransferClient<'_>) -> Result<()> {
     let faspex_url = config.param("faspex5", "url", None)?;
     let mut faspex_api = Rest::new(&format!("{faspex_url}{FASPEX_API_PATH}"))?;
-    faspex_api.set_verify(config.param_bool("faspex5", "verify", Some(true))?)?;
+    faspex_api.set_verify(config.verify("faspex5")?)?;
     faspex_api.set_auth_bearer(AuthData {
         token_url: format!("{faspex_url}{FASPEX_TOKEN_PATH}"),
-        key_pem_path: config.param("faspex5", "private_key", None)?,
+        private_key: config.param("faspex5", "private_key", None)?,
         client_id: config.param("faspex5", "client_id", None)?,
         client_secret: config.param("faspex5", "client_secret", None)?,
         iss: config.param("faspex5", "client_id", None)?,

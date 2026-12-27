@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"net/url"
 	"os"
 	"strings"
 
@@ -79,20 +80,26 @@ func run() error {
 	defer transferClient.Shutdown()
 
 	aoc, err := config.Params("aoc",
-		"org", "user_email", "private_key", "client_id", "client_secret", "workspace")
+		"url", "username", "private_key", "client_id", "client_secret", "workspace")
 	if err != nil {
 		return err
 	}
+	// URL of the organization: https://<ORG>.ibmaspera.com
+	aocURL, err := url.Parse(aoc["url"])
+	if err != nil {
+		return err
+	}
+	organization, _, _ := strings.Cut(aocURL.Hostname(), ".")
 	aocAPI := utils.NewRest(aocAPIURL)
 	if err := aocAPI.SetAuthBearer(map[string]string{
-		"token_url":     fmt.Sprintf("%s/oauth2/%s/token", aocAPIURL, aoc["org"]),
-		"key_pem_path":  aoc["private_key"],
+		"token_url":     fmt.Sprintf("%s/oauth2/%s/token", aocAPIURL, organization),
+		"private_key":   aoc["private_key"],
 		"client_id":     aoc["client_id"],
 		"client_secret": aoc["client_secret"],
 		"iss":           aoc["client_id"],
 		"aud":           aocTokenAudience,
-		"sub":           aoc["user_email"],
-		"org":           aoc["org"],
+		"sub":           aoc["username"],
+		"org":           organization,
 	}); err != nil {
 		return err
 	}

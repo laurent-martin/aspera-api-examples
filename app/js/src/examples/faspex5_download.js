@@ -19,10 +19,10 @@ const transferClient = new TransferClient(config);
 try {
     const faspexUrl = config.param('faspex5', 'url');
     const faspexApi = new Rest(`${faspexUrl}${FASPEX_API_PATH}`);
-    faspexApi.setVerify(config.param('faspex5', 'verify', true));
+    faspexApi.setVerify(config.verify('faspex5'));
     faspexApi.setAuthBearer({
         token_url: `${faspexUrl}${FASPEX_TOKEN_PATH}`,
-        key_pem_path: config.param('faspex5', 'private_key'),
+        private_key: config.param('faspex5', 'private_key'),
         client_id: config.param('faspex5', 'client_id'),
         client_secret: config.param('faspex5', 'client_secret'),
         iss: config.param('faspex5', 'client_id'),

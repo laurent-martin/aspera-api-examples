@@ -2,6 +2,7 @@
 /// @brief Aspera on Cloud (AoC): send a package with local files to a shared inbox of a workspace.
 
 #include <boost/json.hpp>
+#include <boost/url/url.hpp>
 #include <stdexcept>
 #include <string>
 
@@ -53,16 +54,19 @@ void sample(const utils::Configuration& config) {
     // the destructor stops the daemon
     utils::TransferClient transfer_client(config);
 
+    // URL of the organization: https://<ORG>.ibmaspera.com
+    const std::string host = boost::urls::url(config.param("aoc", "url")).host();
+    const std::string organization = host.substr(0, host.find('.'));
     utils::Rest aoc_api(AOC_API_URL);
     aoc_api.set_auth_bearer({
-        {"token_url", AOC_API_URL + "/oauth2/" + config.param("aoc", "org") + "/token"},
-        {"key_pem_path", config.param("aoc", "private_key")},
+        {"token_url", AOC_API_URL + "/oauth2/" + organization + "/token"},
+        {"private_key", config.param("aoc", "private_key")},
         {"client_id", config.param("aoc", "client_id")},
         {"client_secret", config.param("aoc", "client_secret")},
         {"iss", config.param("aoc", "client_id")},
         {"aud", AOC_TOKEN_AUDIENCE},
-        {"sub", config.param("aoc", "user_email")},
-        {"org", config.param("aoc", "org")},
+        {"sub", config.param("aoc", "username")},
+        {"org", organization},
     });
     aoc_api.set_default_scope("user:all");
 

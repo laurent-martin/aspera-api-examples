@@ -32,7 +32,7 @@ public final class SharesDownload {
         try (TransferClient transferClient = new TransferClient(config)) {
             // Shares has the same API as an HSTS, below `/node_api`
             Rest sharesApi = new Rest(config.param("shares", "url") + "/node_api");
-            sharesApi.setVerify(config.paramBool("shares", "verify", true));
+            sharesApi.setVerify(config.verify("shares"));
             sharesApi.setAuthBasic(config.param("shares", "username"), config.param("shares", "password"));
 
             // path of the file in Shares: it starts with the name of a share

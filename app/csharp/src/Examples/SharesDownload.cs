@@ -22,7 +22,7 @@ internal static class SharesDownload
         {
             // Shares has the same API as an HSTS, below `/node_api`
             using var sharesApi = new Rest($"{config.Param("shares", "url")}/node_api");
-            sharesApi.SetVerify(config.ParamBool("shares", "verify", true));
+            sharesApi.SetVerify(config.Verify("shares"));
             sharesApi.SetAuthBasic(config.Param("shares", "username"), config.Param("shares", "password"));
 
             // path of the file in Shares: it starts with the name of a share

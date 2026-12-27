@@ -1,0 +1,30 @@
+# Settings of the samples: values used when they are not in `private/config.yaml`
+# Do not change this file. To use another value, set it with `ascli`, for example (see README.md):
+#   ascli config preset set misc level debug --config-file=private/config.yaml
+misc:
+  # log level of the samples: debug, info, warning, error
+  level: info
+  # true: display passwords and tokens in logs
+  show_secrets: false
+trsdk:
+  # address of the Transfer Daemon, port 0: the daemon chooses a free port
+  url: grpc://127.0.0.1:0
+  # log level of transferd: trace, debug, info, warning, error, fatal, panic
+  level: trace
+  # log level of ascp: trace, debug, info
+  ascp_level: trace
+# the files and folders of `server` exist on the public demo server
+server:
+  file_download: /aspera-test-dir-small/10MB.1
+  folder_upload: /Upload
+  # sample ServerPersistent (Java): number of files, and time between two files
+  persist_max: 10
+  persist_ms: 100
+node:
+  folder_upload: /Upload
+cos:
+  identity: https://iam.cloud.ibm.com/identity
+  folder_upload: /
+# web application
+web:
+  port: 9080

@@ -1,5 +1,6 @@
 # paths of the unit tests: see ../README.md
 main_config: config/config.yaml
+default_config: config/defaults.yaml
 sdk_daemon: config/paths.yaml
 executable: config/executable
 missing_file: config/does_not_exist

@@ -7,7 +7,6 @@ use log::Level::Debug;
 use reqwest::{Client, Method, RequestBuilder};
 use serde_json::{Value, json};
 use std::collections::HashMap;
-use std::fs;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
@@ -20,12 +19,12 @@ const GRANT_TYPE_JWT: &str = "urn:ietf:params:oauth:grant-type:jwt-bearer";
 /// max wait time for a response of the server
 const HTTP_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// Parameters of OAuth 2 Bearer authentication, with a JWT signed with a private key.
+/// Parameters of OAuth 2 Bearer authentication, with a JWT signed with a private key (PEM).
 ///
 /// All are mandatory, except `org`.
 pub struct AuthData {
     pub token_url: String,
-    pub key_pem_path: String,
+    pub private_key: String,
     pub client_id: String,
     pub client_secret: String,
     pub iss: String,
@@ -88,14 +87,14 @@ impl Rest {
         self.add_headers(&[("Authorization", &basic_authorization(username, password))]);
     }
 
-    /// Use OAuth 2 Bearer authentication, with a JWT signed with a private key.
+    /// Use OAuth 2 Bearer authentication, with a JWT signed with a private key (PEM).
     ///
     /// # Arguments
-    /// * `auth_data` - `token_url`, `key_pem_path`, `client_id`, `client_secret`, `iss`, `aud`, `sub` (and `org`)
+    /// * `auth_data` - `token_url`, `private_key`, `client_id`, `client_secret`, `iss`, `aud`, `sub` (and `org`)
     pub fn set_auth_bearer(&mut self, auth_data: AuthData) -> Result<()> {
         let mandatory = [
             ("token_url", &auth_data.token_url),
-            ("key_pem_path", &auth_data.key_pem_path),
+            ("private_key", &auth_data.private_key),
             ("client_id", &auth_data.client_id),
             ("client_secret", &auth_data.client_secret),
             ("iss", &auth_data.iss),
@@ -136,8 +135,6 @@ impl Rest {
     /// Value of the Authorization header: `Bearer <token>`
     pub async fn bearer_authorization(&self, scope: Option<&str>) -> Result<String> {
         let auth_data = self.auth_data.as_ref().context("Auth data not set")?;
-        let private_key_pem = fs::read(&auth_data.key_pem_path)
-            .with_context(|| format!("Failed to read file: {}", auth_data.key_pem_path))?;
         let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
         let mut jwt_payload = json!({
             "iss": auth_data.iss, // issuer
@@ -154,7 +151,7 @@ impl Rest {
         let assertion = jsonwebtoken::encode(
             &Header::new(Algorithm::RS256),
             &jwt_payload,
-            &EncodingKey::from_rsa_pem(&private_key_pem)?,
+            &EncodingKey::from_rsa_pem(auth_data.private_key.as_bytes())?,
         )?;
         let mut token_parameters = vec![
             ("client_id", auth_data.client_id.as_str()),

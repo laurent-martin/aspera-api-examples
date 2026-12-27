@@ -1,9 +1,6 @@
 package utils;
 
-import java.io.IOException;
 import java.nio.ByteBuffer;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.security.GeneralSecurityException;
 import java.security.KeyFactory;
 import java.security.PrivateKey;
@@ -52,16 +49,15 @@ final class Crypto {
     private Crypto() {}
 
     /**
-     * Load a private key from a file.
+     * Load a private key.
      *
-     * @param keyFile path of the key file
+     * @param privateKey content of the key file (PEM)
      * @return private key
-     * @throws IOException if the file cannot be read
      */
-    static PrivateKey loadKey(Path keyFile) throws IOException {
-        Matcher pem = PEM_REGEX.matcher(Files.readString(keyFile));
+    static PrivateKey loadKey(String privateKey) {
+        Matcher pem = PEM_REGEX.matcher(privateKey);
         if (!pem.find()) {
-            throw new IllegalArgumentException("Not a private key in PEM format: " + keyFile);
+            throw new IllegalArgumentException("Not a private key in PEM format");
         }
         byte[] key = Base64.getMimeDecoder().decode(pem.group(2));
         if (pem.group(1) != null) {
@@ -70,7 +66,7 @@ final class Crypto {
         try {
             return KeyFactory.getInstance("RSA").generatePrivate(new PKCS8EncodedKeySpec(key));
         } catch (GeneralSecurityException e) {
-            throw new IllegalArgumentException("Invalid private key: " + keyFile, e);
+            throw new IllegalArgumentException("Invalid private key", e);
         }
     }
 

@@ -32,9 +32,9 @@ the guide is long (about 2000 lines), and its sections are independent.
 | `web/` | Web application sample with the Aspera Web SDK |
 | `guide/` | The integration guide: `README.md` is the source, `README.pdf` and `images/*.svg` are generated |
 | `openapi/` | OpenAPI specifications of Aspera APIs, JSON Schema of the `transferd` configuration |
-| `config/` | `paths.yaml` (paths of the project), `config.tmpl` (template of the configuration file, generated) |
+| `config/` | `paths.yaml` (paths of the project), `defaults.yaml` (default settings of the samples), `config.tmpl` (example of configuration file, without `ascli`) |
 | `docs/` | GitHub Pages site (OpenAPI viewer). The folder name is imposed by GitHub Pages |
-| `private/` | Your configuration file `private/config.yaml`: not in git |
+| `private/` | Your configuration file `private/config.yaml`, created with `ascli`: not in git |
 | `tmp/` | Downloaded Transfer Daemon SDK and temporary files: not in git |
 
 ## Vocabulary
@@ -69,9 +69,11 @@ These are established facts. Do not contradict them in code or documentation.
 
 ## Running a sample
 
-The configuration file is `private/config.yaml` (template: `config/config.tmpl`). Do not commit it.
+The configuration file is `private/config.yaml`: a configuration file of `ascli`, created with `ascli config initdemo`
+or `ascli config wizard` and the option `--config-file=private/config.yaml`. Do not commit it.
+Its parameters have the names of the options of `ascli`. Do not invent another name for a parameter that `ascli` has.
 `make` downloads the Transfer Daemon SDK for the platform of the computer, if it is absent.
-The samples `server...` and `minimal` work with the public demo server: `ascli config initdemo` gives its credentials.
+The samples `server...` and `minimal` work with the public demo server: `ascli config initdemo` writes its credentials.
 It refuses to replace a file: send a file with a new name each time (`make` does it).
 
 ```shell
@@ -105,19 +107,22 @@ Only the idioms differ: naming case, end of the daemon (`finally`, `defer`, dest
 
   | Class | Functions |
   | --- | --- |
-  | `Configuration` | `param(section, name, default)`, `get_path(name)`, `add_sources(t_spec, path)`, `log_folder` |
-  | logs (in the file of `Configuration`) | `mask_secrets(text)`, `log_dump(name, value, level)`, `basic_authorization(username, password)` |
+  | `Configuration` | `param(section, name, default)`, `param_bool(...)`, `verify(section)`, `get_path(name)`, `add_sources(t_spec, path)`, `log_folder` |
+  | functions (in the file of `Configuration`) | `read_file(path)`, `mask_secrets(text)`, `log_dump(name, value, level)`, `basic_authorization(username, password)` |
   | `Rest` | `set_verify`, `add_headers`, `set_auth_basic`, `set_auth_bearer`, `set_default_scope`, `bearer_authorization`, `call`, `create`, `read`, `update`, `delete` |
   | `TransferClient` | `startup`, `shutdown`, `start_transfer_and_wait(t_spec)`, `transfer_service` (client of the daemon API) |
   | transfers (in the file of `TransferClient`) | `transfer_spec_from_setup(response_data)`, `check_status(event)` |
 
 - **Behavior of the helpers**:
-  - A parameter without default is mandatory. `verify` is optional and is `true` by default.
+  - `param` looks for a value in the default preset of the product (section `default` of the configuration file),
+    else in the section with its name, else in `config/defaults.yaml`. A parameter without default is mandatory.
+    A value `@file:<PATH>` is the content of the file. Default settings are in `config/defaults.yaml`, not in the code.
+  - `verify` is `true`, unless the preset has `insecure` (or `tls.insecure`, depending on the version of `ascli`).
   - Logs go to `stderr`: level in uppercase on 8 characters, a space, the message, no color.
     `misc.level` is `debug`, `info` (default), `warning` or `error`.
   - HTTP: timeout of 60 s, no retry, header `Accept` always, `Content-Type` only with a body.
     An empty response is `none`. `update` and `delete` return nothing.
-    `verify: false` applies to one `Rest` object only.
+    `set_verify(false)` applies to one `Rest` object only.
   - The daemon is ready when `GetInfo` answers. If the startup fails, the daemon is stopped.
 - **Messages**: identical in all languages, simple, and always starting with an uppercase letter
   (log messages and errors, also in Go).

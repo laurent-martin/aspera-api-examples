@@ -25,6 +25,10 @@ const (
 	pathsFileRel = "config/paths.yaml"
 	// extension of the executables on Windows
 	exeExtension = ".exe"
+	// section of the configuration file with the name of the default preset of each product
+	defaultPresetsSection = "default"
+	// special value of `ascli` with the content of a file
+	fileValuePrefix = "@file:"
 	// environment variable with the main folder of the repository, optional
 	dirTopVar = "DIR_TOP"
 	// end of the names of secrets, case-insensitive
@@ -32,6 +36,9 @@ const (
 	// content of a JSON string, not empty, with escaped characters
 	jsonString = `(?:[^"\\]|\\.)+`
 )
+
+// special values of `ascli`: `@<type>:<value>`, only the content of a file is supported here
+var specialValueRegex = regexp.MustCompile(`^@[a-z0-9]*:`)
 
 // values of `misc.level` in the configuration file
 var logLevels = map[string]slog.Level{
@@ -60,13 +67,15 @@ var showSecrets = false
 // Configuration is the configuration of the samples.
 //
 // It has the parameters of the configuration file, the files to transfer from the command line, and sets up logs.
+// The configuration file is the one of `ascli`: it has one preset (section) for each server.
 type Configuration struct {
 	// folder where the transfer daemon writes its files
 	LogFolder string
 	fileList  []string
 	topFolder string
 	paths     map[string]string
-	config    map[string]map[string]any
+	defaults  map[string]any
+	config    map[string]any
 }
 
 // NewConfiguration reads the configuration file, and sets up logs.
@@ -86,6 +95,13 @@ func NewConfiguration() (*Configuration, error) {
 	if err := loadYAML(filepath.Join(c.topFolder, pathsFileRel), &c.paths); err != nil {
 		return nil, err
 	}
+	defaultsFile, err := c.GetPath("default_config")
+	if err != nil {
+		return nil, err
+	}
+	if err := loadYAML(defaultsFile, &c.defaults); err != nil {
+		return nil, err
+	}
 	configFile, err := c.GetPath("main_config")
 	if err != nil {
 		return nil, err
@@ -93,7 +109,7 @@ func NewConfiguration() (*Configuration, error) {
 	if err := loadYAML(configFile, &c.config); err != nil {
 		return nil, err
 	}
-	levelName, err := c.Param("misc", "level", "info")
+	levelName, err := c.Param("misc", "level")
 	if err != nil {
 		return nil, err
 	}
@@ -101,18 +117,20 @@ func NewConfiguration() (*Configuration, error) {
 	if !found {
 		return nil, fmt.Errorf("Invalid log level: %s", levelName)
 	}
-	if showSecrets, err = c.ParamBool("misc", "show_secrets", false); err != nil {
+	if showSecrets, err = c.ParamBool("misc", "show_secrets"); err != nil {
 		return nil, err
 	}
 	slog.SetDefault(slog.New(logHandler{level}))
 	return c, nil
 }
 
-// Param gets a parameter from the configuration file.
+// Param gets a parameter from the configuration file, else from the default settings of the samples.
+//
+// The parameters of a product are in its default preset of `ascli`, else in the section with its name.
 //
 // Parameters:
-//   - section: section in the configuration file
-//   - name: name of the parameter in the section
+//   - section: product: `server`, `node`, `faspex5`..., or section with settings of the samples
+//   - name: name of the parameter, with a dot if it is in a sub-section
 //   - defaultValue: value if the parameter is not set, else the parameter is mandatory
 //
 // Returns: value of the parameter
@@ -120,11 +138,13 @@ func (c *Configuration) Param(section, name string, defaultValue ...string) (str
 	return param(c, section, name, defaultValue)
 }
 
-// ParamBool gets a boolean parameter from the configuration file.
+// ParamBool gets a boolean parameter from the configuration file, else from the default settings of the samples.
+//
+// The parameters of a product are in its default preset of `ascli`, else in the section with its name.
 //
 // Parameters:
-//   - section: section in the configuration file
-//   - name: name of the parameter in the section
+//   - section: product: `server`, `node`, `faspex5`..., or section with settings of the samples
+//   - name: name of the parameter, with a dot if it is in a sub-section
 //   - defaultValue: value if the parameter is not set, else the parameter is mandatory
 //
 // Returns: value of the parameter
@@ -132,11 +152,13 @@ func (c *Configuration) ParamBool(section, name string, defaultValue ...bool) (b
 	return param(c, section, name, defaultValue)
 }
 
-// Params gets several mandatory parameters of a section from the configuration file.
+// Params gets several mandatory parameters of a section from the configuration file, else from the default settings of the samples.
+//
+// The parameters of a product are in its default preset of `ascli`, else in the section with its name.
 //
 // Parameters:
-//   - section: section in the configuration file
-//   - names: names of the parameters in the section
+//   - section: product: `server`, `node`, `faspex5`..., or section with settings of the samples
+//   - names: names of the parameters, with a dot if they are in a sub-section
 //
 // Returns: values of the parameters, by name
 func (c *Configuration) Params(section string, names ...string) (map[string]string, error) {
@@ -149,6 +171,27 @@ func (c *Configuration) Params(section string, names ...string) (map[string]stri
 		values[name] = value
 	}
 	return values, nil
+}
+
+// Verify tells if the certificate of the server must be verified: yes, unless the preset has the option `insecure`.
+//
+// The name of this option of `ascli` is `insecure` or `tls.insecure`, depending on the version.
+//
+// Parameters:
+//   - section: product: `node`, `faspex5`...
+//
+// Returns: false for development servers with a self-signed certificate
+func (c *Configuration) Verify(section string) (bool, error) {
+	for _, name := range []string{"insecure", "tls.insecure"} {
+		insecure, err := c.ParamBool(section, name, false)
+		if err != nil {
+			return false, err
+		}
+		if insecure {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 // GetPath gets the path of an item of the project, from the paths file.
@@ -198,29 +241,100 @@ func (c *Configuration) AddSources(tSpec map[string]any, path string) error {
 	return nil
 }
 
-// param gets a parameter of a given type from the configuration file.
+// param gets a parameter of a given type from the configuration file, else from the default settings of the samples.
+//
+// The parameters of a product are in its default preset of `ascli`, else in the section with its name.
 //
 // Parameters:
 //   - c: configuration of the samples
-//   - section: section in the configuration file
-//   - name: name of the parameter in the section
+//   - section: product: `server`, `node`, `faspex5`..., or section with settings of the samples
+//   - name: name of the parameter, with a dot if it is in a sub-section
 //   - defaultValue: value if the parameter is not set, else the parameter is mandatory
 //
 // Returns: value of the parameter
 func param[T any](c *Configuration, section, name string, defaultValue []T) (T, error) {
 	var none T
-	value := c.config[section][name]
+	preset, hasPreset := findValue(c.config, defaultPresetsSection, section).(string)
+	if !hasPreset {
+		preset = section
+	}
+	value := findValue(c.config, preset, name)
 	if value == nil {
-		if len(defaultValue) != 0 {
-			return defaultValue[0], nil
-		}
+		value = findValue(c.defaults, section, name)
+	}
+	if value == nil && len(defaultValue) != 0 {
+		value = defaultValue[0]
+	}
+	if value == nil {
 		return none, fmt.Errorf("Configuration parameter not found: %s.%s", section, name)
+	}
+	if text, isString := value.(string); isString && specialValueRegex.MatchString(text) {
+		path, isFile := strings.CutPrefix(text, fileValuePrefix)
+		if !isFile {
+			return none, fmt.Errorf("Special value not supported: %s.%s", section, name)
+		}
+		content, err := ReadFile(path)
+		if err != nil {
+			return none, err
+		}
+		value = content
+	}
+	// a text that looks like a number is a number in the file of `ascli`
+	if _, isText := any(none).(string); isText {
+		switch value.(type) {
+		case int, float64, bool:
+			value = fmt.Sprint(value)
+		}
 	}
 	typedValue, isExpectedType := value.(T)
 	if !isExpectedType {
-		return none, fmt.Errorf("Configuration parameter is not a %T: %s.%s", none, section, name)
+		return none, fmt.Errorf("Invalid configuration parameter: %s.%s", section, name)
 	}
 	return typedValue, nil
+}
+
+// findValue finds a value in the content of a configuration file.
+//
+// Parameters:
+//   - config: content of the configuration file
+//   - section: name of the section
+//   - name: name of the parameter, with a dot if it is in a sub-section
+//
+// Returns: value, or nil if not found
+func findValue(config map[string]any, section, name string) any {
+	value := config[section]
+	for _, key := range strings.Split(name, ".") {
+		node, isMap := value.(map[string]any)
+		if !isMap {
+			return nil
+		}
+		value = node[key]
+	}
+	return value
+}
+
+// ReadFile reads a text file, for example a private key.
+//
+// Parameters:
+//   - path: path of the file, `~` is the home folder of the user
+//
+// Returns: content of the file
+func ReadFile(path string) (string, error) {
+	if strings.HasPrefix(path, "~/") || strings.HasPrefix(path, `~\`) {
+		homeFolder, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		path = filepath.Join(homeFolder, path[2:])
+	}
+	if info, err := os.Stat(path); err != nil || info.IsDir() {
+		return "", fmt.Errorf("File not found: %s", path)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	return string(data), nil
 }
 
 // findTopFolder finds the main folder of the repository.

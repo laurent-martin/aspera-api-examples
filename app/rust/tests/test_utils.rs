@@ -1,7 +1,7 @@
 //! Unit tests of the helper functions, with the data shared by all languages: app/test.
 
 use anyhow::Result;
-use samples::utils::configuration::{Configuration, basic_authorization, mask_secrets};
+use samples::utils::configuration::{Configuration, basic_authorization, mask_secrets, read_file};
 use samples::utils::server::AsCmd;
 use samples::utils::transfer_client::{ascp_level, read_port_file, transfer_spec_from_setup};
 use serde_json::{Value, json};
@@ -126,6 +126,29 @@ fn test_param() {
             vector["default"].as_bool(),
         );
         check(vector, result.map(Value::from));
+    }
+}
+
+#[test]
+fn test_param_number_as_text() {
+    let config = configuration(&["file"]).unwrap();
+    assert_eq!(config.param("section", "number", None).unwrap(), "10");
+}
+
+#[test]
+fn test_verify() {
+    let config = configuration(&["file"]).unwrap();
+    for vector in vectors("verify") {
+        check(vector, config.verify(text(vector, "section")).map(Value::from));
+    }
+}
+
+#[test]
+fn test_read_file() {
+    let config = configuration(&["file"]).unwrap();
+    for vector in vectors("read_file") {
+        let content = read_file(&config.get_path(text(vector, "path_name")).unwrap()).unwrap();
+        assert!(content.starts_with(text(vector, "expected_start")), "{vector}");
     }
 }
 

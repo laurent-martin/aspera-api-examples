@@ -18,6 +18,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 const PATHS_FILE_REL: &str = "config/paths.yaml";
 /// extension of the executables on Windows
 const EXE_EXTENSION: &str = ".exe";
+/// section of the configuration file with the name of the default preset of each product
+const DEFAULT_PRESETS_SECTION: &str = "default";
+/// special values of `ascli`: `@<type>:<value>`, only the content of a file is supported here
+static SPECIAL_VALUE_REGEX: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new("^@[a-z0-9]*:").expect("the regular expression is constant and valid"));
+const FILE_VALUE_PREFIX: &str = "@file:";
 /// environment variable with the main folder of the repository, optional
 const DIR_TOP_VAR: &str = "DIR_TOP";
 /// end of the names of secrets, case-insensitive
@@ -46,10 +52,12 @@ static SHOW_SECRETS: AtomicBool = AtomicBool::new(false);
 /// Configuration of the samples.
 ///
 /// It has the parameters of the configuration file, the files to transfer from the command line, and sets up logs.
+/// The configuration file is the one of `ascli`: it has one preset (section) for each server.
 pub struct Configuration {
     file_list: Vec<String>,
     top_folder: PathBuf,
     paths: Value,
+    defaults: Value,
     config: Value,
     /// folder where the transfer daemon writes its files
     pub log_folder: PathBuf,
@@ -81,53 +89,96 @@ impl Configuration {
             file_list,
             paths: read_yaml(&top_folder.join(PATHS_FILE_REL))?,
             top_folder,
+            defaults: Value::Null,
             config: Value::Null,
             log_folder: env::temp_dir(),
         };
+        configuration.defaults = read_yaml(&configuration.get_path("default_config")?)?;
         configuration.config = read_yaml(&configuration.get_path("main_config")?)?;
-        let level = log_level(&configuration.param("misc", "level", Some("info"))?)?;
+        let level = log_level(&configuration.param("misc", "level", None)?)?;
         SHOW_SECRETS.store(
-            configuration.param_bool("misc", "show_secrets", Some(false))?,
+            configuration.param_bool("misc", "show_secrets", None)?,
             Ordering::Relaxed,
         );
         setup_logs(level);
         Ok(configuration)
     }
 
-    /// Get a parameter from the configuration file.
+    /// Get a parameter from the configuration file, else from the default settings of the samples.
+    ///
+    /// The parameters of a product are in its default preset of `ascli`, else in the section with its name.
     ///
     /// # Arguments
-    /// * `section` - section in the configuration file
-    /// * `name` - name of the parameter in the section
+    /// * `section` - product: `server`, `node`, `faspex5`..., or section with settings of the samples
+    /// * `name` - name of the parameter, with a dot if it is in a sub-section
     /// * `default` - value if the parameter is not set, else the parameter is mandatory
     ///
     /// # Returns
     /// Value of the parameter
     pub fn param(&self, section: &str, name: &str, default: Option<&str>) -> Result<String> {
-        match &self.config[section][name] {
-            Value::String(value) => Ok(value.clone()),
-            Value::Null => default
+        match self.find_param(section, name) {
+            Some(Value::String(value)) if SPECIAL_VALUE_REGEX.is_match(value) => {
+                let path = value
+                    .strip_prefix(FILE_VALUE_PREFIX)
+                    .with_context(|| format!("Special value not supported: {section}.{name}"))?;
+                read_file(Path::new(path))
+            }
+            Some(Value::String(value)) => Ok(value.clone()),
+            // a text that looks like a number is a number in the file of `ascli`
+            Some(value @ (Value::Number(_) | Value::Bool(_))) => Ok(value.to_string()),
+            None => default
                 .map(str::to_string)
                 .with_context(|| format!("Configuration parameter not found: {section}.{name}")),
             _ => bail!("Invalid configuration parameter: {section}.{name}"),
         }
     }
 
-    /// Get a boolean parameter from the configuration file.
+    /// Get a boolean parameter from the configuration file, else from the default settings of the samples.
+    ///
+    /// The parameters of a product are in its default preset of `ascli`, else in the section with its name.
     ///
     /// # Arguments
-    /// * `section` - section in the configuration file
-    /// * `name` - name of the parameter in the section
+    /// * `section` - product: `server`, `node`, `faspex5`..., or section with settings of the samples
+    /// * `name` - name of the parameter, with a dot if it is in a sub-section
     /// * `default` - value if the parameter is not set, else the parameter is mandatory
     ///
     /// # Returns
     /// Value of the parameter
     pub fn param_bool(&self, section: &str, name: &str, default: Option<bool>) -> Result<bool> {
-        match &self.config[section][name] {
-            Value::Bool(value) => Ok(*value),
-            Value::Null => default.with_context(|| format!("Configuration parameter not found: {section}.{name}")),
+        match self.find_param(section, name) {
+            Some(Value::Bool(value)) => Ok(*value),
+            None => default.with_context(|| format!("Configuration parameter not found: {section}.{name}")),
             _ => bail!("Invalid configuration parameter: {section}.{name}"),
         }
+    }
+
+    /// Find the value of a parameter: in the configuration file, else in the default settings of the samples.
+    ///
+    /// # Arguments
+    /// * `section` - product: `server`, `node`, `faspex5`..., or section with settings of the samples
+    /// * `name` - name of the parameter, with a dot if it is in a sub-section
+    ///
+    /// # Returns
+    /// Value, or none if not found
+    fn find_param(&self, section: &str, name: &str) -> Option<&Value> {
+        let preset = self.config[DEFAULT_PRESETS_SECTION][section]
+            .as_str()
+            .unwrap_or(section);
+        find_value(&self.config, preset, name).or_else(|| find_value(&self.defaults, section, name))
+    }
+
+    /// Tell if the certificate of the server must be verified: yes, unless the preset has the option `insecure`.
+    ///
+    /// The name of this option of `ascli` is `insecure` or `tls.insecure`, depending on the version.
+    ///
+    /// # Arguments
+    /// * `section` - product: `node`, `faspex5`...
+    ///
+    /// # Returns
+    /// False for development servers with a self-signed certificate
+    pub fn verify(&self, section: &str) -> Result<bool> {
+        Ok(!(self.param_bool(section, "insecure", Some(false))?
+            || self.param_bool(section, "tls.insecure", Some(false))?))
     }
 
     /// Get the path of an item of the project, from the paths file.
@@ -175,6 +226,41 @@ impl Configuration {
     }
 }
 
+/// Find a value in the content of a configuration file.
+///
+/// # Arguments
+/// * `config` - content of the configuration file
+/// * `section` - name of the section
+/// * `name` - name of the parameter, with a dot if it is in a sub-section
+///
+/// # Returns
+/// Value, or none if not found
+fn find_value<'a>(config: &'a Value, section: &str, name: &str) -> Option<&'a Value> {
+    let mut value = config.get(section)?;
+    for key in name.split('.') {
+        value = value.get(key)?;
+    }
+    Some(value).filter(|value| !value.is_null())
+}
+
+/// Read a text file, for example a private key.
+///
+/// # Arguments
+/// * `path` - path of the file, `~` is the home folder of the user
+///
+/// # Returns
+/// Content of the file
+pub fn read_file(path: &Path) -> Result<String> {
+    let file_path = match path.strip_prefix("~") {
+        Ok(relative_path) => env::home_dir().context("Home folder not found")?.join(relative_path),
+        Err(_) => path.to_path_buf(),
+    };
+    if !file_path.is_file() {
+        bail!("File not found: {}", file_path.display());
+    }
+    fs::read_to_string(&file_path).with_context(|| format!("Failed to read file: {}", file_path.display()))
+}
+
 /// Find the main folder of the repository.
 ///
 /// It is the environment variable `DIR_TOP` if set,
@@ -205,9 +291,7 @@ fn find_top_folder() -> Result<PathBuf> {
 /// # Returns
 /// Content of the file
 fn read_yaml(path: &Path) -> Result<Value> {
-    let invalid_file = || format!("Failed to read file: {}", path.display());
-    let content = fs::read_to_string(path).with_context(invalid_file)?;
-    serde_yaml_ng::from_str(&content).with_context(invalid_file)
+    serde_yaml_ng::from_str(&read_file(path)?).with_context(|| format!("Failed to read file: {}", path.display()))
 }
 
 /// Convert the log level of the samples from name to value.

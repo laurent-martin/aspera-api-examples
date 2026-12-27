@@ -13,7 +13,7 @@ transfer_client = Utils::TransferClient.new(config)
 begin
   # Shares has the same API as an HSTS, below `/node_api`
   shares_api = Utils::Rest.new("#{config.param('shares', 'url')}/node_api")
-  shares_api.set_verify(config.param('shares', 'verify', true))
+  shares_api.set_verify(config.verify('shares'))
   shares_api.set_auth_basic(config.param('shares', 'username'), config.param('shares', 'password'))
 
   # API reference:

@@ -14,7 +14,6 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
-	"os"
 	"strings"
 	"time"
 
@@ -34,7 +33,7 @@ const (
 )
 
 // mandatory keys for bearer authentication
-var authDataKeys = []string{"token_url", "key_pem_path", "client_id", "client_secret", "iss", "aud", "sub"}
+var authDataKeys = []string{"token_url", "private_key", "client_id", "client_secret", "iss", "aud", "sub"}
 
 // Rest is a simple REST client, with Basic or OAuth 2 JWT Bearer authentication.
 type Rest struct {
@@ -86,10 +85,10 @@ func (r *Rest) SetAuthBasic(username, password string) {
 	r.headers["Authorization"] = BasicAuthorization(username, password)
 }
 
-// SetAuthBearer uses OAuth 2 Bearer authentication, with a JWT signed with a private key.
+// SetAuthBearer uses OAuth 2 Bearer authentication, with a JWT signed with a private key (PEM).
 //
 // Parameters:
-//   - authData: `token_url`, `key_pem_path`, `client_id`, `client_secret`, `iss`, `aud`, `sub` (and `org`)
+//   - authData: `token_url`, `private_key`, `client_id`, `client_secret`, `iss`, `aud`, `sub` (and `org`)
 func (r *Rest) SetAuthBearer(authData map[string]string) error {
 	missingKeys := []string{}
 	for _, key := range authDataKeys {
@@ -130,11 +129,7 @@ func (r *Rest) BearerAuthorization(scope string) (string, error) {
 	if r.authData == nil {
 		return "", errors.New("Auth data not set")
 	}
-	privateKeyPEM, err := os.ReadFile(r.authData["key_pem_path"])
-	if err != nil {
-		return "", err
-	}
-	privateKey, err := jwt.ParseRSAPrivateKeyFromPEM(privateKeyPEM)
+	privateKey, err := jwt.ParseRSAPrivateKeyFromPEM([]byte(r.authData["private_key"]))
 	if err != nil {
 		return "", err
 	}

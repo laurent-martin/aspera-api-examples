@@ -19,7 +19,7 @@ GRANT_TYPE_JWT = 'urn:ietf:params:oauth:grant-type:jwt-bearer'
 # max wait time for a response of the server
 HTTP_TIMEOUT_SEC = 60
 # mandatory keys for bearer authentication
-AUTH_DATA_KEYS = ('token_url', 'key_pem_path', 'client_id', 'client_secret', 'iss', 'aud', 'sub')
+AUTH_DATA_KEYS = ('token_url', 'private_key', 'client_id', 'client_secret', 'iss', 'aud', 'sub')
 
 
 class Rest:
@@ -63,9 +63,9 @@ class Rest:
 
     def set_auth_bearer(self, auth_data):
         """
-        Use OAuth 2 Bearer authentication, with a JWT signed with a private key.
+        Use OAuth 2 Bearer authentication, with a JWT signed with a private key (PEM).
 
-        :param auth_data: `token_url`, `key_pem_path`, `client_id`, `client_secret`, `iss`, `aud`, `sub` (and `org`)
+        :param auth_data: `token_url`, `private_key`, `client_id`, `client_secret`, `iss`, `aud`, `sub` (and `org`)
         """
         missing_keys = [key for key in AUTH_DATA_KEYS if not auth_data.get(key)]
         if missing_keys:
@@ -92,8 +92,6 @@ class Rest:
         """
         if self._auth_data is None:
             raise RuntimeError('Auth data not set')
-        with open(self._auth_data['key_pem_path'], encoding='utf-8') as key_file:
-            private_key_pem = key_file.read()
         now = int(time.time())
         jwt_payload = {
             'iss': self._auth_data['iss'],  # issuer
@@ -109,7 +107,7 @@ class Rest:
         token_parameters = {
             'client_id': self._auth_data['client_id'],
             'grant_type': GRANT_TYPE_JWT,
-            'assertion': jwt.encode(payload=jwt_payload, key=private_key_pem, algorithm='RS256'),
+            'assertion': jwt.encode(payload=jwt_payload, key=self._auth_data['private_key'], algorithm='RS256'),
         }
         if scope is not None:
             token_parameters['scope'] = scope

@@ -11,7 +11,7 @@ const transferClient = new TransferClient(config);
 
 try {
     const nodeApi = new Rest(config.param('node', 'url'));
-    nodeApi.setVerify(config.param('node', 'verify', true));
+    nodeApi.setVerify(config.verify('node'));
     nodeApi.setAuthBasic(config.param('node', 'username'), config.param('node', 'password'));
 
     // one transfer request: the response has one transfer spec, with an Aspera token

@@ -18,14 +18,14 @@ try:
         'direction': 'send',
         'session_initiation': {
             'icos': {
-                'api_key': config.param('cos', 'key'),
+                'api_key': config.param('cos', 'apikey'),
                 'bucket': config.param('cos', 'bucket'),
                 'ibm_service_instance_id': config.param('cos', 'crn'),
                 'ibm_service_endpoint': config.param('cos', 'endpoint'),
             },
         },
         'assets': {
-            'destination_root': config.param('cos', 'folder_upload', '/'),
+            'destination_root': config.param('cos', 'folder_upload'),
         },
     }
     config.add_sources(t_spec, 'assets.paths')

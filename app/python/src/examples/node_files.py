@@ -35,7 +35,7 @@ def call_files(node_api, operation, data):
 config = Configuration()
 
 node_api = Rest(config.param('node', 'url'))
-node_api.set_verify(config.param('node', 'verify', True))
+node_api.set_verify(config.verify('node'))
 node_api.set_auth_basic(config.param('node', 'username'), config.param('node', 'password'))
 
 parent_folder = config.param('node', 'folder_upload')

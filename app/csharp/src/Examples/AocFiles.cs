@@ -61,17 +61,19 @@ internal static class AocFiles
 
         try
         {
+            // URL of the organization: https://<ORG>.ibmaspera.com
+            var organization = new Uri(config.Param("aoc", "url")).Host.Split('.')[0];
             using var aocApi = new Rest(AocApiUrl);
             aocApi.SetAuthBearer(new Dictionary<string, string>
             {
-                ["token_url"] = $"{AocApiUrl}/oauth2/{config.Param("aoc", "org")}/token",
-                ["key_pem_path"] = config.Param("aoc", "private_key"),
+                ["token_url"] = $"{AocApiUrl}/oauth2/{organization}/token",
+                ["private_key"] = config.Param("aoc", "private_key"),
                 ["client_id"] = config.Param("aoc", "client_id"),
                 ["client_secret"] = config.Param("aoc", "client_secret"),
                 ["iss"] = config.Param("aoc", "client_id"),
                 ["aud"] = AocTokenAudience,
-                ["sub"] = config.Param("aoc", "user_email"),
-                ["org"] = config.Param("aoc", "org"),
+                ["sub"] = config.Param("aoc", "username"),
+                ["org"] = organization,
             });
             await aocApi.SetDefaultScopeAsync("user:all");
 

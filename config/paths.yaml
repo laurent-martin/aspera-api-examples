@@ -3,6 +3,8 @@
 
 # variable values, server addresses, credentials, etc...
 main_config: private/config.yaml
+# settings of the samples, if they are not in the configuration file
+default_config: config/defaults.yaml
 temp: tmp
 sdk_dir: tmp/transfer_sdk
 # those values require SDK 1.1.7+

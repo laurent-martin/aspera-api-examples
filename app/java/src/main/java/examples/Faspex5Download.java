@@ -37,10 +37,10 @@ public final class Faspex5Download {
         try (TransferClient transferClient = new TransferClient(config)) {
             String faspexUrl = config.param("faspex5", "url");
             Rest faspexApi = new Rest(faspexUrl + FASPEX_API_PATH);
-            faspexApi.setVerify(config.paramBool("faspex5", "verify", true));
+            faspexApi.setVerify(config.verify("faspex5"));
             faspexApi.setAuthBearer(Map.ofEntries(
                     Map.entry("token_url", faspexUrl + FASPEX_TOKEN_PATH),
-                    Map.entry("key_pem_path", config.param("faspex5", "private_key")),
+                    Map.entry("private_key", config.param("faspex5", "private_key")),
                     Map.entry("client_id", config.param("faspex5", "client_id")),
                     Map.entry("client_secret", config.param("faspex5", "client_secret")),
                     Map.entry("iss", config.param("faspex5", "client_id")),

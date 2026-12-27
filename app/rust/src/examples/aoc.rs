@@ -7,6 +7,7 @@ use samples::utils::configuration::Configuration;
 use samples::utils::rest::{AuthData, Rest};
 use samples::utils::transfer_client::TransferClient;
 use serde_json::{Value, json};
+use url::Url;
 
 /// API of AoC: <https://developer.ibm.com/apis/catalog?search=%22aspera%20on%20cloud%20api%22>
 const AOC_API_URL: &str = "https://api.ibmaspera.com/api/v1";
@@ -80,16 +81,22 @@ async fn main() -> Result<()> {
 /// * `config` - configuration of the samples
 /// * `transfer_client` - transfer client
 async fn run(config: &Configuration, transfer_client: &mut TransferClient<'_>) -> Result<()> {
+    // URL of the organization: https://<ORG>.ibmaspera.com
+    let aoc_url = Url::parse(&config.param("aoc", "url", None)?)?;
+    let organization = aoc_url
+        .host_str()
+        .and_then(|host| host.split('.').next())
+        .context("No host in the URL of the organization")?;
     let mut aoc_api = Rest::new(AOC_API_URL)?;
     aoc_api.set_auth_bearer(AuthData {
-        token_url: format!("{AOC_API_URL}/oauth2/{}/token", config.param("aoc", "org", None)?),
-        key_pem_path: config.param("aoc", "private_key", None)?,
+        token_url: format!("{AOC_API_URL}/oauth2/{organization}/token"),
+        private_key: config.param("aoc", "private_key", None)?,
         client_id: config.param("aoc", "client_id", None)?,
         client_secret: config.param("aoc", "client_secret", None)?,
         iss: config.param("aoc", "client_id", None)?,
         aud: AOC_TOKEN_AUDIENCE.to_string(),
-        sub: config.param("aoc", "user_email", None)?,
-        org: Some(config.param("aoc", "org", None)?),
+        sub: config.param("aoc", "username", None)?,
+        org: Some(organization.to_string()),
     })?;
     aoc_api.set_default_scope(Some("user:all")).await?;
 

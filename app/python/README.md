@@ -63,6 +63,6 @@ The sample `minimal` does not use `TransferClient`: read it first to see the cal
 
 - `cos`: the Transfer Daemon gets the authorization with the API key (transfer spec V2). Start with this one.
 - `cos_node`: the sample gets the authorization with the Node API of Aspera Transfer Service (transfer spec V1).
-- `cos_transfers`: lists the last transfers of a bucket. It uses a file of service credentials (section `coscreds`).
+- `cos_transfers`: lists the last transfers of a bucket. It uses service credentials (parameter `service_credentials`).
 
 See [Using Aspera high-speed transfer](https://cloud.ibm.com/docs/cloud-object-storage?topic=cloud-object-storage-aspera).

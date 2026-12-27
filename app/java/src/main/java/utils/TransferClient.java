@@ -11,7 +11,6 @@ import io.grpc.ManagedChannel;
 import io.grpc.StatusException;
 import io.grpc.stub.BlockingClientCall;
 import java.io.File;
-import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.net.URI;
 import java.nio.file.DirectoryStream;
@@ -70,9 +69,9 @@ public final class TransferClient implements AutoCloseable {
      * Create a transfer client.
      *
      * @param config configuration of the samples
-     * @throws FileNotFoundException if the executable of the daemon does not exist
+     * @throws IOException if the executable of the daemon does not exist, or a parameter cannot be read
      */
-    public TransferClient(Configuration config) throws FileNotFoundException {
+    public TransferClient(Configuration config) throws IOException {
         this.config = config;
         URI daemonUrl = URI.create(config.param("trsdk", "url"));
         serverAddress = daemonUrl.getHost();

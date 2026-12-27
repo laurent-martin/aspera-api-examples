@@ -1,6 +1,7 @@
 package examples;
 
 import java.io.IOException;
+import java.net.URI;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.logging.Logger;
@@ -73,16 +74,18 @@ public final class Aoc {
 
         // the daemon is stopped at the end of the block
         try (TransferClient transferClient = new TransferClient(config)) {
+            // URL of the organization: https://<ORG>.ibmaspera.com
+            String organization = URI.create(config.param("aoc", "url")).getHost().split("\\.")[0];
             Rest aocApi = new Rest(AOC_API_URL);
             aocApi.setAuthBearer(Map.ofEntries(
-                    Map.entry("token_url", AOC_API_URL + "/oauth2/" + config.param("aoc", "org") + "/token"),
-                    Map.entry("key_pem_path", config.param("aoc", "private_key")),
+                    Map.entry("token_url", AOC_API_URL + "/oauth2/" + organization + "/token"),
+                    Map.entry("private_key", config.param("aoc", "private_key")),
                     Map.entry("client_id", config.param("aoc", "client_id")),
                     Map.entry("client_secret", config.param("aoc", "client_secret")),
                     Map.entry("iss", config.param("aoc", "client_id")),
                     Map.entry("aud", AOC_TOKEN_AUDIENCE),
-                    Map.entry("sub", config.param("aoc", "user_email")),
-                    Map.entry("org", config.param("aoc", "org"))));
+                    Map.entry("sub", config.param("aoc", "username")),
+                    Map.entry("org", organization)));
             aocApi.setDefaultScope("user:all");
 
             LOGGER.info("Getting user information");

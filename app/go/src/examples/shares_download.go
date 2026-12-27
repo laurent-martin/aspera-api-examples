@@ -27,7 +27,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	verify, err := config.ParamBool("shares", "verify", true)
+	verify, err := config.Verify("shares")
 	if err != nil {
 		return err
 	}

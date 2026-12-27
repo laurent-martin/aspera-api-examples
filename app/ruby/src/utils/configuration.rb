@@ -15,6 +15,11 @@ module Utils
   PATHS_FILE_REL = 'config/paths.yaml'
   # extension of the executables on Windows
   EXE_EXTENSION = '.exe'
+  # section of the configuration file with the name of the default preset of each product
+  DEFAULT_PRESETS_SECTION = 'default'
+  # special values of `ascli`: `@<type>:<value>`, only the content of a file is supported here
+  SPECIAL_VALUE_REGEX = /\A@[a-z0-9]*:/
+  FILE_VALUE_PREFIX = '@file:'
   # environment variable with the main folder of the repository, optional
   DIR_TOP_VAR = 'DIR_TOP'
   # values of `misc.level` in the configuration file
@@ -45,6 +50,7 @@ module Utils
   # Configuration of the samples.
   #
   # It has the parameters of the configuration file, the files to transfer from the command line, and sets up logs.
+  # The configuration file is the one of `ascli`: it has one preset (section) for each server.
   class Configuration
     # @return [String] folder where the transfer daemon writes its files
     attr_reader :log_folder
@@ -56,27 +62,57 @@ module Utils
 
       @top_folder = Utils.find_top_folder
       @paths = YAML.safe_load_file(File.join(@top_folder, PATHS_FILE_REL), aliases: true)
+      @defaults = YAML.safe_load_file(get_path('default_config'), aliases: true)
       @config = YAML.safe_load_file(get_path('main_config'), aliases: true)
       @log_folder = Dir.tmpdir
-      level_name = param('misc', 'level', 'info')
+      level_name = param('misc', 'level')
       raise ArgumentError, "Invalid log level: #{level_name}" unless LOG_LEVELS.key?(level_name)
 
-      Utils.show_secrets = param('misc', 'show_secrets', false)
+      Utils.show_secrets = param_bool('misc', 'show_secrets')
       Utils.log.level = LOG_LEVELS[level_name]
     end
 
-    # Get a parameter from the configuration file.
+    # Get a parameter from the configuration file, else from the default settings of the samples.
     #
-    # @param section [String] section in the configuration file
-    # @param name [String] name of the parameter in the section
+    # The parameters of a product are in its default preset of `ascli`, else in the section with its name.
+    #
+    # @param section [String] product: `server`, `node`, `faspex5`..., or section with settings of the samples
+    # @param name [String] name of the parameter, with a dot if it is in a sub-section
     # @param default [Object, nil] value if the parameter is not set, else the parameter is mandatory
     # @return [Object] value of the parameter
     def param(section, name, default = nil)
-      value = (@config[section] || {})[name]
+      preset = Utils.find_value(@config, DEFAULT_PRESETS_SECTION, section) || section
+      value = Utils.find_value(@config, preset, name)
+      value = Utils.find_value(@defaults, section, name) if value.nil?
       value = default if value.nil?
       raise KeyError, "Configuration parameter not found: #{section}.#{name}" if value.nil?
+      return value unless value.is_a?(String) && value.match?(SPECIAL_VALUE_REGEX)
+      raise ArgumentError, "Special value not supported: #{section}.#{name}" unless value.start_with?(FILE_VALUE_PREFIX)
+
+      Utils.read_file(value.delete_prefix(FILE_VALUE_PREFIX))
+    end
+
+    # Get a boolean parameter from the configuration file, else from the default settings of the samples.
+    #
+    # @param section [String] product: `server`, `node`, `faspex5`..., or section with settings of the samples
+    # @param name [String] name of the parameter, with a dot if it is in a sub-section
+    # @param default [Boolean, nil] value if the parameter is not set, else the parameter is mandatory
+    # @return [Boolean] value of the parameter
+    def param_bool(section, name, default = nil)
+      value = param(section, name, default)
+      raise ArgumentError, "Invalid configuration parameter: #{section}.#{name}" unless [true, false].include?(value)
 
       value
+    end
+
+    # Tell if the certificate of the server must be verified: yes, unless the preset has the option `insecure`.
+    #
+    # The name of this option of `ascli` is `insecure` or `tls.insecure`, depending on the version.
+    #
+    # @param section [String] product: `node`, `faspex5`...
+    # @return [Boolean] false for development servers with a self-signed certificate
+    def verify(section)
+      !(param_bool(section, 'insecure', false) || param_bool(section, 'tls.insecure', false))
     end
 
     # Get the path of an item of the project, from the paths file.
@@ -124,6 +160,33 @@ module Utils
     attr_reader :log
     # @return [Boolean] true to show secrets in logs
     attr_accessor :show_secrets
+
+    # Find a value in the content of a configuration file.
+    #
+    # @param config [Hash] content of the configuration file
+    # @param section [String] name of the section
+    # @param name [String] name of the parameter, with a dot if it is in a sub-section
+    # @return [Object, nil] value, or none if not found
+    def find_value(config, section, name)
+      value = config[section]
+      name.split('.').each do |key|
+        return nil unless value.is_a?(Hash)
+
+        value = value[key]
+      end
+      value
+    end
+
+    # Read a text file, for example a private key.
+    #
+    # @param path [String] path of the file, `~` is the home folder of the user
+    # @return [String] content of the file
+    def read_file(path)
+      file_path = path.start_with?('~') ? File.expand_path(path) : path
+      raise "File not found: #{file_path}" unless File.file?(file_path)
+
+      File.read(file_path, encoding: 'UTF-8')
+    end
 
     # Find the main folder of the repository.
     #

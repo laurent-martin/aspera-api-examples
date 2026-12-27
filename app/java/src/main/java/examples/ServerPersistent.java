@@ -92,8 +92,8 @@ public final class ServerPersistent {
     private static void addFiles(Configuration config, TransferServiceGrpc.TransferServiceBlockingV2Stub service,
             String transferId, Future<Void> transferEnd)
             throws IOException, InterruptedException, StatusException, ExecutionException {
-        int fileCount = config.paramInt("server", "persist_max", 10);
-        int intervalMs = config.paramInt("server", "persist_ms", 100);
+        int fileCount = config.paramInt("server", "persist_max", null);
+        int intervalMs = config.paramInt("server", "persist_ms", null);
         Path folder = Files.createTempDirectory("persistent.");
         folder.toFile().deleteOnExit();
         for (int index = 1; index <= fileCount; index++) {

@@ -1,65 +1,57 @@
+# Example of configuration file of the samples: private/config.yaml
+# The simple way to create this file is with `ascli`: see section Configuration file of README.md
+# This example is for the case where `ascli` is not available: keep only the sections that you need.
+# The names of the parameters are the ones of `ascli`, except the ones marked "samples only".
 ---
-misc:
-  level: info
-  show_secrets: false
-trsdk:
-  url: grpc://127.0.0.1:0
-  level: trace
-  ascp_level: trace
-httpgw:
-  url: https://<HTTPGW_HOST>/aspera/http-gwy
-web:
-  port: 9080
-server:
+config:
+  version: 4.30.0
+# preset to use for each product: without this section, it is the one with the name of the product
+default:
+  server: my_server
+my_server:
   url: ssh://<SERVER_HOST>:33001
   username: "<USERNAME>"
   password: "<PASSWORD>"
-  file_download: "/aspera-test-dir-small/10MB.1"
-  folder_upload: "/Upload"
-  persist_max: 10
-  persist_ms: 100
 node:
-  url: https://<NODE_HOST>
-  verify: false
+  url: https://<NODE_HOST>:9092
   username: "<USERNAME>"
   password: "<PASSWORD>"
-  folder_upload: "/Upload"
-cos:
-  endpoint: https://s3.us-south.cloud-object-storage.appdomain.cloud
-  bucket: "<BUCKET>"
-  key: "<API_KEY>"
-  crn: "<CRN>"
-  auth: https://iam.cloud.ibm.com/identity/token
-  folder_upload: "/"
-coscreds:
-  service_credential_file: "<SERVICE_CREDENTIAL_FILE>"
-  bucket: "<BUCKET>"
-  region: us-south
+  # only for a development server with a self-signed certificate
+  insecure: true
 faspex5:
   url: https://<FASPEX5_HOST>/aspera/faspex
-  verify: true
   username: john@example.com
   client_id: "<CLIENT_ID>"
   client_secret: "<CLIENT_SECRET>"
-  private_key: "<PRIVATE_KEY_FILE>"
-  shared_folder_name: Server Files
-  shared_folder_file: "/testfiles/aspera-test-dir-small/10MB.1"
+  private_key: "@file:<PRIVATE_KEY_FILE>"
+  # samples only: faspex5_remote
+  shared_folder_name: "<SHARED_FOLDER>"
+  shared_folder_file: "<FILE>"
   shared_inbox: "<SHARED_INBOX>"
 shares:
   url: https://<SHARES_HOST>
-  verify: true
   username: "<USERNAME>"
   password: "<PASSWORD>"
+  # samples only
   folder_upload: "<SHARE>"
   file_download: "<SHARE>/<FILE>"
 aoc:
-  org: "<ORG>"
-  user_email: john@example.com
-  private_key: "<PRIVATE_KEY_FILE>"
+  url: https://<ORG>.ibmaspera.com
+  username: john@example.com
   client_id: "<CLIENT_ID>"
   client_secret: "<CLIENT_SECRET>"
+  private_key: "@file:<PRIVATE_KEY_FILE>"
   workspace: "<WORKSPACE>"
+  # samples only
   shared_inbox: "<SHARED_INBOX>"
+cos:
+  endpoint: https://s3.us-south.cloud-object-storage.appdomain.cloud
+  bucket: "<BUCKET>"
+  apikey: "<API_KEY>"
+  crn: "<CRN>"
+# samples only: server_cmd (Go, JS, Rust)
 local:
-  file: "/path/to/a/local/file"
-  folder: "/tmp"
+  file: "<FILE>"
+  folder: "<FOLDER>"
+httpgw:
+  url: https://<HTTPGW_HOST>/aspera/http-gwy

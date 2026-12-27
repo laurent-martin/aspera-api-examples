@@ -99,6 +99,25 @@ public class TestUtils
     }
 
     [Fact]
+    public void Verify()
+    {
+        var config = new Configuration(["file"]);
+        Check("verify", vector => config.Verify((string)vector["section"]!));
+    }
+
+    [Fact]
+    public void ReadFile()
+    {
+        var config = new Configuration(["file"]);
+        Check("read_file", vector =>
+        {
+            var content = Configuration.ReadFile(config.GetPath((string)vector["path_name"]!));
+            Assert.StartsWith((string)vector["expected_start"]!, content, StringComparison.Ordinal);
+            return null;
+        });
+    }
+
+    [Fact]
     public void GetPath()
     {
         var config = new Configuration(["file"]);

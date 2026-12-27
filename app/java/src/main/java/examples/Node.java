@@ -29,7 +29,7 @@ public final class Node {
         // the daemon is stopped at the end of the block
         try (TransferClient transferClient = new TransferClient(config)) {
             Rest nodeApi = new Rest(config.param("node", "url"));
-            nodeApi.setVerify(config.paramBool("node", "verify", true));
+            nodeApi.setVerify(config.verify("node"));
             nodeApi.setAuthBasic(config.param("node", "username"), config.param("node", "password"));
 
             // one transfer request: the response has one transfer spec, with an Aspera token

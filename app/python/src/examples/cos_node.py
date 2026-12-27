@@ -17,9 +17,9 @@ try:
     node_api, storage_credentials = bucket_node(
         endpoint=config.param('cos', 'endpoint'),
         bucket=config.param('cos', 'bucket'),
-        key=config.param('cos', 'key'),
+        key=config.param('cos', 'apikey'),
         crn=config.param('cos', 'crn'),
-        auth=config.param('cos', 'auth'),
+        identity=config.param('cos', 'identity'),
     )
 
     # one transfer request: the response has one transfer spec, with an Aspera token
@@ -31,7 +31,7 @@ try:
                 'transfer_requests': [
                     {
                         'transfer_request': {
-                            'paths': [{'destination': config.param('cos', 'folder_upload', '/')}],
+                            'paths': [{'destination': config.param('cos', 'folder_upload')}],
                         },
                     }
                 ],

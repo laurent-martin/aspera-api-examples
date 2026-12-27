@@ -150,6 +150,25 @@ void test_param(const json::array& vectors) {
     }
 }
 
+void test_verify(const json::array& vectors) {
+    const auto config = configuration({"file"});
+    for (const auto& item : vectors) {
+        const json::object& vector = item.as_object();
+        check("verify", vector, [&] { return json::value(config.verify(utils::to_text(vector.at("section")))); });
+    }
+}
+
+void test_read_file(const json::array& vectors) {
+    const auto config = configuration({"file"});
+    for (const auto& item : vectors) {
+        const json::object& vector = item.as_object();
+        const std::string path_name = utils::to_text(vector.at("path_name"));
+        const std::string content = utils::read_file(config.get_path(path_name));
+        report("read_file: " + path_name,
+               boost::algorithm::starts_with(content, utils::to_text(vector.at("expected_start"))), content);
+    }
+}
+
 void test_get_path(const json::array& vectors) {
     const auto config = configuration({"file"});
     for (const auto& item : vectors) {
@@ -209,6 +228,8 @@ int main() {
         test_add_sources(vectors("add_sources"));
         test_param<std::string>(vectors("param"));
         test_param<bool>(vectors("param_bool"));
+        test_verify(vectors("verify"));
+        test_read_file(vectors("read_file"));
         test_get_path(vectors("get_path"));
         test_ascp_level(vectors("ascp_level"));
         test_read_port_file(vectors("read_port_file"));

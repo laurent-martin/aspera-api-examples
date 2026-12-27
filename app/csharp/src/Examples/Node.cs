@@ -20,7 +20,7 @@ internal static class Node
         try
         {
             using var nodeApi = new Rest(config.Param("node", "url"));
-            nodeApi.SetVerify(config.ParamBool("node", "verify", true));
+            nodeApi.SetVerify(config.Verify("node"));
             nodeApi.SetAuthBasic(config.Param("node", "username"), config.Param("node", "password"));
 
             // one transfer request: the response has one transfer spec, with an Aspera token

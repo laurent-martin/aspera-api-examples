@@ -19,32 +19,37 @@ Sample code using IBM Aspera APIs for various IBM Aspera products and SDKs:
 Transfer a first file in a few minutes, with the public demo server of Aspera: you do not need your own server.
 On Windows, see [Windows](#windows).
 
-**1. Check the demo server** with [`ascli`](https://github.com/IBM/aspera-cli), the command line tool for Aspera
-(it requires [Ruby](https://www.ruby-lang.org/en/documentation/installation/) 3.3 or newer,
-other methods are in its [manual](https://github.com/IBM/aspera-cli/blob/main/docs/README.md#installation)):
+**1. Install [`ascli`](https://github.com/IBM/aspera-cli)**, the command line tool for Aspera.
+
+On Windows and Linux (x86_64), take the portable package: it includes Ruby, there is nothing else to install.
+Download it from the [latest release](https://github.com/IBM/aspera-cli/releases/latest):
+`aspera-cli-<VERSION>-windows-x86_64-portable.zip` or `aspera-cli-<VERSION>-linux-x86_64-glibc2.28-portable.tgz`.
+Extract it, and add its folder to the `PATH` (on Windows: execute `add_to_path.cmd`, then open a new terminal).
+
+On macOS, install Ruby with [Homebrew](https://brew.sh/), then the gem:
 
 ```bash
+brew install ruby
+export PATH="$(brew --prefix ruby)/bin:$PATH"
+export PATH="$(gem environment gemdir)/bin:$PATH"
 gem install aspera-cli
-ascli config initdemo
-ascli server browse /
 ```
 
-The last command lists the folders of the demo server.
-Then, display its address, user name and password:
+To check the installation, execute `ascli -v`: it displays the version.
+Other methods are in the [manual](https://github.com/IBM/aspera-cli/blob/main/docs/README.md#installation).
+
+**2. Create the configuration file** of the samples, at the top of this repository:
 
 ```bash
-ascli config preset show demoserver --out.secrets=yes
+ascli config initdemo --config-file=private/config.yaml
 ```
 
-**2. Create the configuration file** of the samples:
+This command writes the address, user name and password of the demo server in `private/config.yaml`.
+To check the connection, list the folders of the demo server:
 
 ```bash
-mkdir -p private
-cp config/config.tmpl private/config.yaml
+ascli server browse / --config-file=private/config.yaml
 ```
-
-In `private/config.yaml`, section `server`, set `url`, `username` and `password` with the values displayed by `ascli`.
-Leave the other values as they are.
 
 **3. Run the first sample**, here in Python (it requires `make` and Python 3.11 or newer):
 
@@ -78,7 +83,7 @@ If something fails, see [Troubleshooting](guide/README.md#troubleshooting).
 | `guide/`   | Integration guide: concepts, transfer spec, authentication, scenarios (Markdown and PDF) |
 | `docs/`    | GitHub Pages site: API menu and OpenAPI viewer (folder name required by GitHub Pages)    |
 | `openapi/` | OpenAPI specifications of the Aspera APIs, JSON Schema of the `transferd` configuration  |
-| `config/`  | Paths of the project, and template of the configuration file                             |
+| `config/`  | Paths of the project, default settings of the samples, example of configuration file     |
 | `tools/`   | Build scripts: download of the Transfer Daemon SDK                                       |
 
 AI agents: read [AGENTS.md](AGENTS.md) first.
@@ -176,16 +181,16 @@ In Java, names are in PascalCase: `Server`, `ServerV2`, `Faspex5Remote`, `Server
 
 ### Test servers
 
-Each sample uses one section of the [configuration file](#configuration-file), and needs the corresponding server:
+Each sample uses one product, and its parameters in the [configuration file](#configuration-file):
 
-| Samples | Section | Server |
+| Samples | Product | Server |
 | --- | --- | --- |
 | `minimal`, `server...` | `server` | The demo server: see [Quick start](#quick-start). Or your own HSTS, with an SSH user |
 | `node...` | `node` | Your own HSTS, with a Node API user: see [HSTS Node API credentials](#hsts-node-api-credentials) |
 | `shares...` | `shares` | Your own Shares |
 | `faspex5...` | `faspex5` | Your own Faspex, with an API client: see [Faspex authentication](guide/README.md#authentication) |
 | `aoc...` | `aoc` | An Aspera on Cloud organization ([free trial](https://www.ibm.com/products/aspera)): see [Aspera on Cloud](#aspera-on-cloud) |
-| `cos...` | `cos`, `coscreds` | A bucket of IBM Cloud Object Storage: see [COS credentials](#cos-credentials) |
+| `cos...` | `cos` | A bucket of IBM Cloud Object Storage: see [COS credentials](#cos-credentials) |
 
 ## Running sample programs
 
@@ -220,7 +225,12 @@ to use another one, set the environment variable `DIR_TOP`.
 The `Makefile` files are for macOS and Linux.
 On Windows, use Git Bash (installed with [Git for Windows](https://gitforwindows.org/)), and execute the commands directly.
 
-Follow steps 1 and 2 of the [Quick start](#quick-start), then download the SDK at the top of the repository:
+First, follow steps 1 and 2 of the [Quick start](#quick-start) in a Command Prompt (not in Git Bash).
+`ascp` requires the
+[Microsoft Visual C++ Redistributable (x64)](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist):
+install it if it is not already on the computer.
+
+Then, in Git Bash, download the SDK at the top of the repository:
 
 ```bash
 tools/get_sdk.sh
@@ -265,41 +275,100 @@ For the other languages, see the commands in their `Makefile`.
 ## Configuration file
 
 The samples read the addresses and credentials of the servers in one file: `private/config.yaml`.
-Create it from the template [`config/config.tmpl`](config/config.tmpl):
-
-```bash
-mkdir -p private
-cp config/config.tmpl private/config.yaml
-```
-
-Fill in only the sections of the samples that you want to run: see [Test servers](#test-servers).
+It is a configuration file of `ascli`: `ascli` creates it, and the samples use the same parameters, with the same names.
+So, you can test a server with `ascli` first, then run a sample with the same values.
 The folder `private` is not in git: your credentials stay on your computer.
 
+Execute the commands below at the top of this repository, after this one, that tells `ascli` to use this file
+(in a Command Prompt of Windows: `set` instead of `export`):
+
+```bash
+export ASCLI_CONFIG_FILE=private/config.yaml
+```
+
+### Add a server
+
+For the demo server, execute `ascli config initdemo`.
+For your own servers, use the wizard of `ascli`, only for the products that you need:
+
+```bash
+ascli config wizard @: plugin=server preset=my_server url=ssh://<SERVER_HOST>:33001
+ascli config wizard @: plugin=node preset=my_node url=https://<NODE_HOST>:9092
+ascli config wizard @: plugin=shares preset=my_shares url=https://<SHARES_HOST>
+ascli config wizard @: plugin=faspex5 preset=my_faspex url=https://<FASPEX5_HOST>/aspera/faspex
+ascli config wizard @: plugin=aoc preset=my_aoc url=https://<ORG>.ibmaspera.com --use-generic-client=no
+```
+
+The wizard asks for the missing values, for example the user name and the password.
+For Faspex and Aspera on Cloud, it also generates a private key, and tells what to do in the application.
+At the end, it displays an `ascli` command to test the server.
+
+The result is a preset, i.e. a section of the file, for example:
+
+```yaml
+default:
+  node: my_node
+my_node:
+  url: https://<NODE_HOST>:9092
+  username: <NODE_USER>
+  password: <PASSWORD>
+```
+
+The section `default` gives the preset that `ascli` and the samples use for each product.
+If there is already one, add `override=yes` to the command to replace it,
+for example to use your server instead of the demo server.
+Without a default preset, the samples use the section with the name of the product, for example `node`.
+
+If you cannot install `ascli`, write the file yourself, from the example [`config/config.tmpl`](config/config.tmpl).
+
 > [!NOTE]
-> The sections look like the presets of `ascli`, with the same names for `url`, `username` and `password`.
-> But the two files are separate: do not give this file to `ascli`, nor the one of `ascli` to the samples.
-
-The parameter `misc.level` is the log level of the samples: `info` shows the steps of the sample,
-and `debug` also shows data: HTTP requests and responses, transfer spec.
-Secrets (passwords, tokens) are hidden in logs, unless `misc.show_secrets` is `true`.
-
-The parameter `trsdk.url` is the address of the Transfer Daemon, for example `grpc://127.0.0.1:55002`.
-If the port is zero (`0`), as in the template, the daemon chooses a free port.
-Once it listens, it writes the port in the file `transferd.<port>.optport` of its `runtime_dir`.
-The samples read the port in this file.
-
-Sections `web` and `httpgw` are used by the `web` example only.
-
-> [!NOTE]
-> Sections with HTTPS URLs have a parameter `verify`.
-> Set it to `false` to disable server certificate validation for development environments.
+> For a development server with a self-signed certificate, disable the validation of the certificate:
+> add `--insecure=yes` to the command of the wizard, then `ascli config preset set my_node insecure true`.
 > Certificates are validated with the CA certificates of the system.
 > For C++, the environment variable `SSL_CERT_FILE` can specify another file of CA certificates.
 
-The parameter `misc.platform` is optional: the platform of the Transfer Daemon SDK to download,
-for example `osx-x86_64`, if the one detected by [`tools/get_sdk.sh`](tools/get_sdk.sh) is not right.
+### Parameters of the samples
+
+The samples have some parameters that `ascli` does not have, for example the destination folder.
+Set them in the preset of the server (`ascli` ignores them):
+
+```bash
+ascli config preset set my_node folder_upload /my_folder
+```
+
+| Product | Parameter | Value |
+| --- | --- | --- |
+| `server`, `node`, `shares`, `cos` | `folder_upload` | Destination folder. For Shares, it starts with the name of the share |
+| `server`, `shares` | `file_download` | File to download |
+| `faspex5` | `shared_folder_name`, `shared_folder_file`, `shared_inbox` | Source and recipient of the sample `faspex5_remote` |
+| `aoc` | `shared_inbox` | Recipient of the sample `aoc` |
+| `local` | `file`, `folder` | File and folder of this computer, for the sample `server_cmd` (section `local`, not a server) |
+
+The default values are in [`config/defaults.yaml`](config/defaults.yaml): do not change this file.
+It also has the settings of the samples. To change one, set it in your configuration file, for example:
+
+```bash
+ascli config preset set misc level debug
+```
+
+- `misc.level` is the log level of the samples: `info` shows the steps of the sample,
+  and `debug` also shows data: HTTP requests and responses, transfer spec.
+- `misc.show_secrets`: secrets (passwords, tokens) are hidden in logs, unless it is `true`.
+- `trsdk.url` is the address of the Transfer Daemon, for example `grpc://127.0.0.1:55002`.
+  If the port is zero (`0`), the default, the daemon chooses a free port.
+  Once it listens, it writes the port in the file `transferd.<port>.optport` of its `runtime_dir`.
+  The samples read the port in this file.
+- `web.port` and `httpgw.url` are used by the `web` example only.
+
+A value `"@file:<PATH>"` (with the quotes), as `ascli` writes for a private key, is the content of a file.
+The samples do not support the other special values of `ascli`, for example the ones of its vault.
 
 Some relative paths are defined in [`config/paths.yaml`](config/paths.yaml) (do not change these values).
+
+To download the Transfer Daemon SDK for another platform than the one detected by [`tools/get_sdk.sh`](tools/get_sdk.sh),
+execute for example `make sdk PLATFORM=osx-x86_64`.
+
+### Logs
 
 The following log levels can be set:
 
@@ -355,7 +424,7 @@ Refer to the [gRPC website](https://grpc.io/) for instructions on how to generat
 
 Sample programs use helper classes located in package `utils`:
 
-- `Configuration` reads configuration parameters from `config.yaml`, so that it is easier to run any sample.
+- `Configuration` reads the parameters in the configuration file, so that it is easier to run any sample.
 - `TransferClient` creates the configuration file of the Transfer Daemon (`transferd`), starts it and connects to it.
 - `Rest` makes simple calls to REST APIs.
 
@@ -446,14 +515,18 @@ The same examples as for **Node API** can be used for **Shares**.
 
 ## Aspera on Cloud
 
-For Aspera on Cloud, several configuration items are required:
+Create the preset with the wizard of `ascli`: see [Add a server](#add-a-server). It has these parameters:
 
-- `org`: the AoC organization, i.e. the name before `.ibmaspera.com` in the URL
-- `user_email`: the user's IBMid
-- `private_key`: the path to the PEM file containing the user's private key.
+- `url`: address of the AoC organization: `https://<ORG>.ibmaspera.com`
+- `username`: the user's IBMid
+- `private_key`: the user's private key: `"@file:<PRIVATE_KEY_FILE>"`, with the quotes.
   The user configures the associated public key in their AoC user profile.
 - `client_id`: (see below) the client app identifier
 - `client_secret`: (see below) the client app secret
+
+`ascli` has a default value for `client_id` and `client_secret`, but the samples do not.
+
+Add the workspace to use: `ascli config preset set my_aoc workspace <WORKSPACE>`
 
 `client_id` and `client_secret` can be:
 
@@ -466,18 +539,23 @@ For example, to extract the ones of Aspera Connect (Drive): `strings asperaconne
 
 ## COS credentials
 
-The samples `cos` and `cos_node` use the section `cos` of the configuration file:
+There is no wizard for this product. Create the preset, and give the API key when `ascli` asks for it:
 
+```bash
+ascli config preset set cos @: endpoint=<ENDPOINT> bucket=<BUCKET> crn=<CRN> apikey=@secret:
+```
+
+- `endpoint`: storage endpoint, for example `https://s3.us-south.cloud-object-storage.appdomain.cloud`
 - `bucket`: bucket name
-- `endpoint`: storage endpoint
-- `key`: API key
 - `crn`: resource instance ID (CRN)
-- `auth`: authentication endpoint
-- `folder_upload`: destination folder (optional: `/` by default)
+- `apikey`: API key
 
-The sample `cos_transfers` uses the section `coscreds`:
+The sample `cos_transfers` uses service credentials instead of the endpoint, the CRN and the API key:
 
-- `bucket`: bucket name
+```bash
+ascli config preset set cos @: region=<REGION> service_credentials=@json:@file:<SERVICE_CREDENTIAL_FILE>
+```
+
 - `region`: region of the bucket
-- `service_credential_file`: path of a JSON file of service credentials,
+- `service_credentials`: content of the JSON file of service credentials,
   refer to [get service credentials](https://github.com/IBM/aspera-cli/blob/main/docs/README.md#using-service-credential-file)

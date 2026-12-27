@@ -139,11 +139,34 @@
     { "section": "section", "name": "missing", "default": "other", "expected": "other" },
     { "section": "section", "name": "missing", "error": "Configuration parameter not found: section.missing" },
     { "section": "section", "name": "empty", "error": "Configuration parameter not found: section.empty" },
-    { "section": "missing", "name": "string", "error": "Configuration parameter not found: missing.string" }
+    { "section": "missing", "name": "string", "error": "Configuration parameter not found: missing.string" },
+    { "section": "section", "name": "only_default", "expected": "default value" },
+    { "section": "section", "name": "sub_section.string", "expected": "value in sub-section" },
+    { "section": "section", "name": "string.sub", "error": "Configuration parameter not found: section.string.sub" },
+    { "section": "section", "name": "special", "error": "Special value not supported: section.special" },
+    { "section": "section", "name": "missing_file", "error": "File not found: /does_not_exist" },
+    { "section": "product", "name": "string", "expected": "value of preset" },
+    { "section": "product", "name": "only_default", "expected": "default value of product" },
+    { "section": "no_preset", "name": "string", "expected": "value of section" }
   ],
   "param_bool": [
     { "section": "section", "name": "false", "default": true, "expected": false },
-    { "section": "section", "name": "missing", "default": true, "expected": true }
+    { "section": "section", "name": "missing", "default": true, "expected": true },
+    {
+      "section": "section",
+      "name": "string",
+      "default": false,
+      "error": "Invalid configuration parameter: section.string"
+    }
+  ],
+  "verify": [
+    { "section": "missing", "expected": true },
+    { "section": "product", "expected": false },
+    { "section": "old_name", "expected": true },
+    { "section": "new_name", "expected": false }
+  ],
+  "read_file": [
+    { "path_name": "executable", "expected_start": "Empty executable of Windows" }
   ],
   "get_path": [
     { "name": "main_config", "expected_end": "config/config.yaml" },

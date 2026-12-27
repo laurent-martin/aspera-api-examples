@@ -14,7 +14,7 @@ transfer_client = TransferClient(config)
 
 try:
     node_api = Rest(config.param('node', 'url'))
-    node_api.set_verify(config.param('node', 'verify', True))
+    node_api.set_verify(config.verify('node'))
     node_api.set_auth_basic(config.param('node', 'username'), config.param('node', 'password'))
 
     # one transfer request: the response has one transfer spec, with an Aspera token

@@ -6,11 +6,10 @@ import xml.dom.minidom
 from utils.configuration import basic_authorization
 from utils.rest import MIME_FORM, MIME_JSON, Rest, send
 
-IBM_CLOUD_TOKEN_URL = 'https://iam.cloud.ibm.com/identity/token'
 GRANT_TYPE_API_KEY = 'urn:ibm:params:oauth:grant-type:apikey'
 
 
-def bucket_node(*, endpoint, bucket, key, crn, auth=IBM_CLOUD_TOKEN_URL):
+def bucket_node(*, endpoint, bucket, key, crn, identity):
     """
     Get access to the Node API of Aspera Transfer Service for a bucket.
 
@@ -18,11 +17,11 @@ def bucket_node(*, endpoint, bucket, key, crn, auth=IBM_CLOUD_TOKEN_URL):
     :param bucket: name of the bucket
     :param key: API key
     :param crn: resource instance id
-    :param auth: token endpoint
+    :param identity: URL of the authentication service of IBM Cloud
     :return: REST client of the Node API, and storage credentials for the transfer spec
     """
     # connection information of Aspera for the bucket, with the S3 API
-    token = iam_token(auth, key, {'response_type': 'cloud_iam'})
+    token = iam_token(identity, key, {'response_type': 'cloud_iam'})
     response = send(
         'GET',
         f'{endpoint}/{bucket}',
@@ -39,7 +38,7 @@ def bucket_node(*, endpoint, bucket, key, crn, auth=IBM_CLOUD_TOKEN_URL):
     storage_credentials = {
         'type': 'token',
         'token': iam_token(
-            auth, key, {'response_type': 'delegated_refresh_token', 'receiver_client_ids': 'aspera_ats'}
+            identity, key, {'response_type': 'delegated_refresh_token', 'receiver_client_ids': 'aspera_ats'}
         ),
     }
     access_key = info.getElementsByTagName('AccessKey')[0]
@@ -72,18 +71,18 @@ def from_service_credentials(credentials, region):
     }
 
 
-def iam_token(auth, key, parameters):
+def iam_token(identity, key, parameters):
     """
     Generate a token of IBM Cloud with an API key.
 
-    :param auth: token endpoint
+    :param identity: URL of the authentication service of IBM Cloud
     :param key: API key
     :param parameters: additional parameters of the request
     :return: response data
     """
     return send(
         'POST',
-        auth,
+        f'{identity}/token',
         headers={'Accept': MIME_JSON, 'Content-Type': MIME_FORM},
         data={'grant_type': GRANT_TYPE_API_KEY, 'apikey': key, **parameters},
     ).json()

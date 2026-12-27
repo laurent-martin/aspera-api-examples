@@ -17,7 +17,7 @@ void sample(const utils::Configuration& config) {
 
     // Shares has the same API as an HSTS, below `/node_api`
     utils::Rest shares_api(config.param("shares", "url") + "/node_api");
-    shares_api.set_verify(config.param<bool>("shares", "verify", true));
+    shares_api.set_verify(config.verify("shares"));
     shares_api.set_auth_basic(config.param("shares", "username"), config.param("shares", "password"));
 
     // API reference:

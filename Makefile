@@ -3,9 +3,7 @@ DIR_TOP=$(CURDIR)/
 # the bulk of rules are in common.mak
 include $(DIR_TOP)common.mak
 SECTIONS=app/csharp app/go app/java app/js app/python app/ruby app/rust app/cpp web
-.PHONY: cleantmp template sdk
-template:
-	cd guide && make
+.PHONY: cleantmp sdk
 all build test lint clean clobber clean_flags:: .checked_env
 	set -ex && for sec in $(SECTIONS); do make --directory=$$sec $@; done
 # Delete intermediate files

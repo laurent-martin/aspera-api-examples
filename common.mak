@@ -14,7 +14,8 @@ GBL_FILE_CONFIG=$(DIR_TOP)$(shell sed -n -e 's/^main_config: //p' $(GBL_FILE_PAT
 # folder with architecture independent files from the Transfer Daemon SDK
 SDK_DIR_EXAMPLES=$(DIR_TOP)$(shell sed -n -e 's/^sdk_samples: //p' < $(GBL_FILE_PATHS))/
 # platform of the SDK (os-cpu), optional: by default, tools/get_sdk.sh detects the one of this computer
-PLATFORM=$(shell sed -n -e 's/^ *platform: //p' $(GBL_FILE_CONFIG) 2> /dev/null)
+# to use another one: make sdk PLATFORM=<PLATFORM>
+PLATFORM=
 # SDK executables
 SDK_NAME_DAEMON=$(shell sed -n -e 's/^sdk_daemon: .*\///p' < $(GBL_FILE_PATHS))
 SDK_FILE_DAEMON=$(DIR_TOP)$(shell sed -n -e 's/^sdk_daemon: //p' < $(GBL_FILE_PATHS))
@@ -23,8 +24,6 @@ SDK_FILE_PROTO=$(DIR_TOP)$(shell sed -n -e 's/^proto: //p' $(GBL_FILE_PATHS))
 SDK_FILES_REQUIRED=$(SDK_FILE_DAEMON) $(SDK_FILE_PROTO)
 # required files for running the samples
 FILES_RUNTIME=$(GBL_FILE_CONFIG) $(SDK_FILES_REQUIRED)
-# template configuration file
-GBL_FILE_CONF_TMPL=$(DIR_TOP)config/config.tmpl
 # file to transfer, for the recipe that runs a sample: <sample name>_<date>.txt
 # the name is new each time: some servers refuse to replace a file (e.g. the demo server)
 GBL_RUN_DATE:=$(shell date +%Y%m%d_%H%M%S)
@@ -81,12 +80,11 @@ $(SDK_FILE_DAEMON):
 # the proto file comes with the daemon
 $(SDK_FILE_PROTO): | $(SDK_FILE_DAEMON)
 	@test -e $@ || { echo 'File not found: $@'; exit 1; }
-# create the configuration file, and stop: it has no server address yet
-# an existing file is never replaced, even with `make -B`
+# the configuration file is created by the user, with ascli
 $(GBL_FILE_CONFIG):
 	@if ! test -e $@; then \
-	mkdir -p $$(dirname $@); \
-	cp $(GBL_FILE_CONF_TMPL) $@; \
-	echo '>>>> Edit the new file $@, then run the sample again: see section Quick start of README.md <<<<'; \
+	echo 'The configuration file does not exist: $@'; \
+	echo 'To use the demo server, create it with this command, at the top of the repository:'; \
+	echo '  ascli config initdemo --config-file=private/config.yaml'; \
 	exit 1; \
 	fi

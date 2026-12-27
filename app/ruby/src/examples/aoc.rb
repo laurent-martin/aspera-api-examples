@@ -4,6 +4,7 @@
 # Aspera on Cloud (AoC): send a package with local files to a shared inbox of a workspace.
 
 require 'base64'
+require 'uri'
 
 require_relative '../utils/configuration'
 require_relative '../utils/rest'
@@ -47,16 +48,18 @@ config = Utils::Configuration.new
 transfer_client = Utils::TransferClient.new(config)
 
 begin
+  # URL of the organization: https://<ORG>.ibmaspera.com
+  organization = URI.parse(config.param('aoc', 'url')).hostname.split('.').first
   aoc_api = Utils::Rest.new(AOC_API_URL)
   aoc_api.set_auth_bearer(
-    token_url: "#{AOC_API_URL}/oauth2/#{config.param('aoc', 'org')}/token",
-    key_pem_path: config.param('aoc', 'private_key'),
+    token_url: "#{AOC_API_URL}/oauth2/#{organization}/token",
+    private_key: config.param('aoc', 'private_key'),
     client_id: config.param('aoc', 'client_id'),
     client_secret: config.param('aoc', 'client_secret'),
     iss: config.param('aoc', 'client_id'),
     aud: AOC_TOKEN_AUDIENCE,
-    sub: config.param('aoc', 'user_email'),
-    org: config.param('aoc', 'org')
+    sub: config.param('aoc', 'username'),
+    org: organization
   )
   aoc_api.set_default_scope('user:all')
 

@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from utils.configuration import Configuration, basic_authorization, mask_secrets
+from utils.configuration import Configuration, basic_authorization, mask_secrets, read_file
 from utils.transfer_client import ascp_level, read_port_file, transfer_spec_from_setup
 
 # main folder of the tests
@@ -78,8 +78,21 @@ class TestUtils(unittest.TestCase):
 
     def test_param(self):
         config = configuration(['file'])
-        for vector in VECTORS['param'] + VECTORS['param_bool']:
+        for vector in VECTORS['param']:
             self.check(vector, config.param, vector['section'], vector['name'], vector.get('default'))
+        for vector in VECTORS['param_bool']:
+            self.check(vector, config.param_bool, vector['section'], vector['name'], vector['default'])
+
+    def test_verify(self):
+        config = configuration(['file'])
+        for vector in VECTORS['verify']:
+            self.check(vector, config.verify, vector['section'])
+
+    def test_read_file(self):
+        config = configuration(['file'])
+        for vector in VECTORS['read_file']:
+            content = read_file(config.get_path(vector['path_name']))
+            self.assertTrue(content.startswith(vector['expected_start']))
 
     def test_get_path(self):
         config = configuration(['file'])

@@ -14,6 +14,11 @@ import yaml
 PATHS_FILE_REL = 'config/paths.yaml'
 # extension of the executables on Windows
 EXE_EXTENSION = '.exe'
+# section of the configuration file with the name of the default preset of each product
+DEFAULT_PRESETS_SECTION = 'default'
+# special values of `ascli`: `@<type>:<value>`, only the content of a file is supported here
+SPECIAL_VALUE_REGEX = re.compile(r'@[a-z0-9]*:')
+FILE_VALUE_PREFIX = '@file:'
 # environment variable with the main folder of the repository, optional
 DIR_TOP_VAR = 'DIR_TOP'
 # values of `misc.level` in the configuration file
@@ -50,6 +55,7 @@ class Configuration:
     Configuration of the samples.
 
     It has the parameters of the configuration file, the files to transfer from the command line, and sets up logs.
+    The configuration file is the one of `ascli`: it has one preset (section) for each server.
     """
 
     def __init__(self):
@@ -61,33 +67,69 @@ class Configuration:
         self._top_folder = find_top_folder()
         with open(os.path.join(self._top_folder, PATHS_FILE_REL), encoding='utf-8') as paths_file:
             self._paths = yaml.safe_load(paths_file)
+        with open(self.get_path('default_config'), encoding='utf-8') as defaults_file:
+            self._defaults = yaml.safe_load(defaults_file)
         with open(self.get_path('main_config'), encoding='utf-8') as config_file:
             self._config = yaml.safe_load(config_file)
         # folder where the transfer daemon writes its files
         self.log_folder = tempfile.gettempdir()
-        level_name = self.param('misc', 'level', 'info')
+        level_name = self.param('misc', 'level')
         if level_name not in LOG_LEVELS:
             raise ValueError(f'Invalid log level: {level_name}')
-        show_secrets = self.param('misc', 'show_secrets', False)
+        show_secrets = self.param_bool('misc', 'show_secrets')
         logging.basicConfig(format='%(levelname)-8s %(message)s', level=LOG_LEVELS[level_name], stream=sys.stderr)
         # `Rest` already logs the HTTP requests
         logging.getLogger('urllib3').setLevel(logging.WARNING)
 
     def param(self, section, name, default=None):
         """
-        Get a parameter from the configuration file.
+        Get a parameter from the configuration file, else from the default settings of the samples.
 
-        :param section: section in the configuration file
-        :param name: name of the parameter in the section
+        The parameters of a product are in its default preset of `ascli`, else in the section with its name.
+
+        :param section: product: `server`, `node`, `faspex5`..., or section with settings of the samples
+        :param name: name of the parameter, with a dot if it is in a sub-section
         :param default: value if the parameter is not set, else the parameter is mandatory
         :return: value of the parameter
         """
-        value = (self._config.get(section) or {}).get(name)
+        preset = find_value(self._config, DEFAULT_PRESETS_SECTION, section) or section
+        value = find_value(self._config, preset, name)
+        if value is None:
+            value = find_value(self._defaults, section, name)
         if value is None:
             value = default
         if value is None:
             raise KeyError(f'Configuration parameter not found: {section}.{name}')
+        if isinstance(value, str) and SPECIAL_VALUE_REGEX.match(value):
+            if not value.startswith(FILE_VALUE_PREFIX):
+                raise ValueError(f'Special value not supported: {section}.{name}')
+            return read_file(value.removeprefix(FILE_VALUE_PREFIX))
         return value
+
+    def param_bool(self, section, name, default=None):
+        """
+        Get a boolean parameter from the configuration file, else from the default settings of the samples.
+
+        :param section: product: `server`, `node`, `faspex5`..., or section with settings of the samples
+        :param name: name of the parameter, with a dot if it is in a sub-section
+        :param default: value if the parameter is not set, else the parameter is mandatory
+        :return: value of the parameter
+        """
+        value = self.param(section, name, default)
+        if not isinstance(value, bool):
+            raise ValueError(f'Invalid configuration parameter: {section}.{name}')
+        return value
+
+    def verify(self, section):
+        """
+        Tell if the certificate of the server must be verified: yes, unless the preset has the option `insecure`.
+
+        The name of this option of `ascli` is `insecure` or `tls.insecure`, depending on the version.
+
+        :param section: product: `node`, `faspex5`...
+        :return: false for development servers with a self-signed certificate
+        """
+        return not (self.param_bool(section, 'insecure', False) or self.param_bool(section, 'tls.insecure', False))
 
     def get_path(self, name):
         """
@@ -121,6 +163,37 @@ class Configuration:
             if not isinstance(node, dict):
                 raise ValueError(f'Invalid path in transfer spec: {path}')
         node[last] = [{'source': file} for file in self._file_list]
+
+
+def find_value(config, section, name):
+    """
+    Find a value in the content of a configuration file.
+
+    :param config: content of the configuration file
+    :param section: name of the section
+    :param name: name of the parameter, with a dot if it is in a sub-section
+    :return: value, or none if not found
+    """
+    value = config.get(section)
+    for key in name.split('.'):
+        if not isinstance(value, dict):
+            return None
+        value = value.get(key)
+    return value
+
+
+def read_file(path):
+    """
+    Read a text file, for example a private key.
+
+    :param path: path of the file, `~` is the home folder of the user
+    :return: content of the file
+    """
+    file_path = os.path.expanduser(path)
+    if not os.path.isfile(file_path):
+        raise FileNotFoundError(f'File not found: {file_path}')
+    with open(file_path, encoding='utf-8') as file:
+        return file.read()
 
 
 def find_top_folder():

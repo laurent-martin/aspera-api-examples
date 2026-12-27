@@ -18,8 +18,6 @@
 #include <boost/url/url.hpp>
 #include <chrono>
 #include <ctime>
-#include <fstream>
-#include <iterator>
 #include <memory>
 #include <stdexcept>
 #include <vector>
@@ -42,7 +40,7 @@ const std::string GRANT_TYPE_JWT = "urn:ietf:params:oauth:grant-type:jwt-bearer"
 constexpr std::chrono::seconds HTTP_TIMEOUT{60};
 // mandatory keys for bearer authentication
 const std::vector<std::string> AUTH_DATA_KEYS = {
-    "token_url", "key_pem_path", "client_id", "client_secret", "iss", "aud", "sub",
+    "token_url", "private_key", "client_id", "client_secret", "iss", "aud", "sub",
 };
 /// @brief Encode query or form parameters.
 /// @param parameters names and values of the parameters
@@ -219,14 +217,6 @@ std::string to_text(const json::value& value) {
     return value.is_string() ? std::string(value.as_string()) : json::serialize(value);
 }
 
-std::string read_file(const std::filesystem::path& path) {
-    std::ifstream file(path, std::ios::binary);
-    if (!file) {
-        throw std::runtime_error("Failed to open file: " + path.string());
-    }
-    return {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
-}
-
 Rest::Rest(const std::string& base_url) : _base_url(base_url) {}
 
 void Rest::set_verify(const bool verify) { _verify = verify; }
@@ -263,7 +253,6 @@ std::string Rest::bearer_authorization(const std::optional<std::string>& scope) 
     if (_auth_data.empty()) {
         throw std::runtime_error("Auth data not set");
     }
-    const std::string private_key_pem = read_file(_auth_data.at("key_pem_path"));
     const auto now = std::time(nullptr);
     json::object jwt_payload = {
         {"iss", _auth_data.at("iss")},                // issuer
@@ -280,7 +269,7 @@ std::string Rest::bearer_authorization(const std::optional<std::string>& scope) 
     json::object token_parameters = {
         {"client_id", _auth_data.at("client_id")},
         {"grant_type", GRANT_TYPE_JWT},
-        {"assertion", jwt_encode(jwt_payload, private_key_pem)},
+        {"assertion", jwt_encode(jwt_payload, _auth_data.at("private_key"))},
     };
     if (scope) {
         token_parameters["scope"] = *scope;

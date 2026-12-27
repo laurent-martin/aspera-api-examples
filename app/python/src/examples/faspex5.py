@@ -24,11 +24,11 @@ transfer_client = TransferClient(config)
 try:
     faspex_url = config.param('faspex5', 'url')
     faspex_api = Rest(f'{faspex_url}{FASPEX_API_PATH}')
-    faspex_api.set_verify(config.param('faspex5', 'verify', True))
+    faspex_api.set_verify(config.verify('faspex5'))
     faspex_api.set_auth_bearer(
         {
             'token_url': f'{faspex_url}{FASPEX_TOKEN_PATH}',
-            'key_pem_path': config.param('faspex5', 'private_key'),
+            'private_key': config.param('faspex5', 'private_key'),
             'client_id': config.param('faspex5', 'client_id'),
             'client_secret': config.param('faspex5', 'client_secret'),
             'iss': config.param('faspex5', 'client_id'),

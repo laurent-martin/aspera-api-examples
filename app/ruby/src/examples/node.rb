@@ -12,7 +12,7 @@ transfer_client = Utils::TransferClient.new(config)
 
 begin
   node_api = Utils::Rest.new(config.param('node', 'url'))
-  node_api.set_verify(config.param('node', 'verify', true))
+  node_api.set_verify(config.verify('node'))
   node_api.set_auth_basic(config.param('node', 'username'), config.param('node', 'password'))
 
   # one transfer request: the response has one transfer spec, with an Aspera token

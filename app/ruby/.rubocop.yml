@@ -16,3 +16,9 @@ Metrics:
 # same names as in the other languages: set_auth_basic, set_auth_bearer...
 Naming/AccessorMethodName:
   Enabled: false
+
+# same name as in the other languages: verify
+Naming/PredicateMethod:
+  AllowedMethods:
+    - call
+    - verify

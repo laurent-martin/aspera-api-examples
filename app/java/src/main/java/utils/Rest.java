@@ -13,7 +13,6 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Path;
 import java.security.GeneralSecurityException;
 import java.security.cert.X509Certificate;
 import java.time.Duration;
@@ -45,7 +44,7 @@ public final class Rest {
     // max wait time for a response of the server
     private static final int HTTP_TIMEOUT_SEC = 60;
     // mandatory keys for bearer authentication
-    private static final List<String> AUTH_DATA_KEYS = List.of("token_url", "key_pem_path", "client_id",
+    private static final List<String> AUTH_DATA_KEYS = List.of("token_url", "private_key", "client_id",
             "client_secret", "iss", "aud", "sub");
 
     private final String baseUrl;
@@ -96,9 +95,9 @@ public final class Rest {
     }
 
     /**
-     * Use OAuth 2 Bearer authentication, with a JWT signed with a private key.
+     * Use OAuth 2 Bearer authentication, with a JWT signed with a private key (PEM).
      *
-     * @param authData {@code token_url}, {@code key_pem_path}, {@code client_id}, {@code client_secret}, {@code iss},
+     * @param authData {@code token_url}, {@code private_key}, {@code client_id}, {@code client_secret}, {@code iss},
      *     {@code aud}, {@code sub} (and {@code org})
      */
     public void setAuthBearer(Map<String, String> authData) {
@@ -164,7 +163,7 @@ public final class Rest {
                 .type("JWT")
                 .and()
                 .claims(jwtPayload)
-                .signWith(Crypto.loadKey(Path.of(authData.get("key_pem_path"))), Jwts.SIG.RS256)
+                .signWith(Crypto.loadKey(authData.get("private_key")), Jwts.SIG.RS256)
                 .compact();
         Map<String, String> tokenParameters = new LinkedHashMap<>();
         tokenParameters.put("client_id", authData.get("client_id"));

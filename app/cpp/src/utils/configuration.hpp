@@ -36,6 +36,11 @@ void init_log();
 /// @return absolute path of the main folder
 std::filesystem::path find_top_folder();
 
+/// @brief Read a text file, for example a private key.
+/// @param path path of the file, `~` is the home folder of the user
+/// @return content of the file
+std::string read_file(const std::filesystem::path& path);
+
 /// @brief Hide secrets in text for logs, unless configured to show them.
 /// @param text text that may contain secrets
 /// @return text with hidden secrets
@@ -73,6 +78,7 @@ std::string random_uuid();
 /// @brief Configuration of the samples.
 ///
 /// It has the parameters of the configuration file, the files to transfer from the command line, and sets up logs.
+/// The configuration file is the one of `ascli`: it has one preset (section) for each server.
 class Configuration {
 public:
     /// @brief Read the configuration file, and set up logs.
@@ -88,21 +94,25 @@ public:
     /// @return paths of the files
     const std::vector<std::string>& file_list() const;
 
-    /// @brief Get a parameter from the configuration file.
+    /// @brief Get a parameter from the configuration file, else from the default settings of the samples.
+    ///
+    /// The parameters of a product are in its default preset of `ascli`, else in the section with its name.
+    ///
     /// @tparam T type of the parameter: string by default
-    /// @param section section in the configuration file
-    /// @param name name of the parameter in the section
+    /// @param section product: `server`, `node`, `faspex5`..., or section with settings of the samples
+    /// @param name name of the parameter, with a dot if it is in a sub-section
     /// @param default_value value if the parameter is not set, else the parameter is mandatory
     /// @return value of the parameter
     // with `common_type_t`, T is never deduced from the default value
     template <typename T = std::string>
     T param(const std::string& section, const std::string& name,
             const std::optional<std::common_type_t<T>>& default_value = std::nullopt) const {
-        const YAML::Node parameters = _config[section];
-        if (parameters && parameters.IsMap()) {
-            const YAML::Node value = parameters[name];
-            if (value && !value.IsNull()) {
+        const YAML::Node value = find_param(section, name);
+        if (!value.IsNull()) {
+            try {
                 return value.as<T>();
+            } catch (const YAML::BadConversion&) {
+                throw std::runtime_error("Invalid configuration parameter: " + section + "." + name);
             }
         }
         if (!default_value) {
@@ -110,6 +120,14 @@ public:
         }
         return *default_value;
     }
+
+    /// @brief Tell if the certificate of the server must be verified: yes, unless the preset has the option `insecure`.
+    ///
+    /// The name of this option of `ascli` is `insecure` or `tls.insecure`, depending on the version.
+    ///
+    /// @param section product: `node`, `faspex5`...
+    /// @return false for development servers with a self-signed certificate
+    bool verify(const std::string& section) const;
 
     /// @brief Get the path of an item of the project, from the paths file.
     ///
@@ -125,10 +143,17 @@ public:
     void add_sources(json::object& t_spec, const std::string& path) const;
 
 private:
+    /// @brief Find a parameter in the configuration file, else in the default settings of the samples.
+    /// @param section product, or section with settings of the samples
+    /// @param name name of the parameter, with a dot if it is in a sub-section
+    /// @return value, with the content of the file for `@file:<path>`, or a null node if not found
+    YAML::Node find_param(const std::string& section, const std::string& name) const;
+
     const std::vector<std::string> _file_list;
     const std::filesystem::path _log_folder;
     std::filesystem::path _top_folder;
     YAML::Node _paths;
+    YAML::Node _defaults;
     YAML::Node _config;
 };
 

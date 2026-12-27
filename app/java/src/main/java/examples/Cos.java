@@ -32,12 +32,12 @@ public final class Cos {
                     .put("direction", "send")
                     .put("session_initiation", new JSONObject()
                             .put("icos", new JSONObject()
-                                    .put("api_key", config.param("cos", "key"))
+                                    .put("api_key", config.param("cos", "apikey"))
                                     .put("bucket", config.param("cos", "bucket"))
                                     .put("ibm_service_instance_id", config.param("cos", "crn"))
                                     .put("ibm_service_endpoint", config.param("cos", "endpoint"))))
                     .put("assets", new JSONObject()
-                            .put("destination_root", config.param("cos", "folder_upload", "/")));
+                            .put("destination_root", config.param("cos", "folder_upload")));
             config.addSources(tSpec, "assets.paths");
 
             LOGGER.info("Uploading files");

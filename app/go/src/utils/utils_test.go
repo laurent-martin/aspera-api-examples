@@ -20,17 +20,19 @@ type vector struct {
 	Expected json.RawMessage `json:"expected"`
 	Error    string          `json:"error"`
 	// inputs
-	Input       string          `json:"input"`
-	Username    string          `json:"username"`
-	Password    string          `json:"password"`
-	Section     string          `json:"section"`
-	Default     any             `json:"default"`
-	ExpectedEnd string          `json:"expected_end"`
-	Files       json.RawMessage `json:"files"`
-	TSpec       map[string]any  `json:"t_spec"`
-	Path        string          `json:"path"`
-	Level       string          `json:"level"`
-	Response    SetupResponse   `json:"response"`
+	Input         string          `json:"input"`
+	Username      string          `json:"username"`
+	Password      string          `json:"password"`
+	Section       string          `json:"section"`
+	Default       any             `json:"default"`
+	ExpectedStart string          `json:"expected_start"`
+	ExpectedEnd   string          `json:"expected_end"`
+	Files         json.RawMessage `json:"files"`
+	TSpec         map[string]any  `json:"t_spec"`
+	Path          string          `json:"path"`
+	PathName      string          `json:"path_name"`
+	Level         string          `json:"level"`
+	Response      SetupResponse   `json:"response"`
 }
 
 // loadVectors reads the test data of a function.
@@ -159,6 +161,35 @@ func TestParam(t *testing.T) {
 	for _, v := range loadVectors(t, "param_bool") {
 		result, err := config.ParamBool(v.Section, v.Name, v.Default.(bool))
 		check(t, v, result, err)
+	}
+}
+
+func TestParamNumberAsText(t *testing.T) {
+	value, err := newTestConfiguration(t, "file").Param("section", "number")
+	if err != nil || value != "10" {
+		t.Errorf("Expected 10, got: %q, %v", value, err)
+	}
+}
+
+func TestVerify(t *testing.T) {
+	config := newTestConfiguration(t, "file")
+	for _, v := range loadVectors(t, "verify") {
+		result, err := config.Verify(v.Section)
+		check(t, v, result, err)
+	}
+}
+
+func TestReadFile(t *testing.T) {
+	config := newTestConfiguration(t, "file")
+	for _, v := range loadVectors(t, "read_file") {
+		path, err := config.GetPath(v.PathName)
+		if err != nil {
+			t.Fatal(err)
+		}
+		content, err := ReadFile(path)
+		if err != nil || !strings.HasPrefix(content, v.ExpectedStart) {
+			t.Errorf("%s: got %s, error %v", v.PathName, content, err)
+		}
 	}
 }
 

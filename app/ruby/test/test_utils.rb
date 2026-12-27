@@ -71,8 +71,26 @@ class TestUtils < Minitest::Test
 
   def test_param
     config = configuration(['file'])
-    (VECTORS['param'] + VECTORS['param_bool']).each do |vector|
+    VECTORS['param'].each do |vector|
       check(vector) { config.param(vector['section'], vector['name'], vector['default']) }
+    end
+    VECTORS['param_bool'].each do |vector|
+      check(vector) { config.param_bool(vector['section'], vector['name'], vector['default']) }
+    end
+  end
+
+  def test_verify
+    config = configuration(['file'])
+    VECTORS['verify'].each do |vector|
+      check(vector) { config.verify(vector['section']) }
+    end
+  end
+
+  def test_read_file
+    config = configuration(['file'])
+    VECTORS['read_file'].each do |vector|
+      content = Utils.read_file(config.get_path(vector['path_name']))
+      assert(content.start_with?(vector['expected_start']), vector.to_s)
     end
   end
 

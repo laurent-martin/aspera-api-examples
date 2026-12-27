@@ -24,7 +24,7 @@ async fn main() -> Result<()> {
 async fn run(config: &Configuration, transfer_client: &mut TransferClient<'_>) -> Result<()> {
     // Shares has the same API as an HSTS, below `/node_api`
     let mut shares_api = Rest::new(&format!("{}/node_api", config.param("shares", "url", None)?))?;
-    shares_api.set_verify(config.param_bool("shares", "verify", Some(true))?)?;
+    shares_api.set_verify(config.verify("shares")?)?;
     shares_api.set_auth_basic(
         &config.param("shares", "username", None)?,
         &config.param("shares", "password", None)?,

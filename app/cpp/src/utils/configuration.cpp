@@ -4,6 +4,7 @@
 
 #include <boost/algorithm/string/case_conv.hpp>
 #include <boost/algorithm/string/classification.hpp>
+#include <boost/algorithm/string/predicate.hpp>
 #include <boost/algorithm/string/split.hpp>
 #include <boost/log/core.hpp>
 #include <boost/log/expressions.hpp>
@@ -13,9 +14,12 @@
 #include <boost/uuid/uuid_io.hpp>
 #include <cstdlib>
 #include <exception>
+#include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <iterator>
 #include <map>
+#include <utility>
 
 namespace utils {
 namespace {
@@ -23,6 +27,11 @@ namespace {
 const std::string PATHS_FILE_REL = "config/paths.yaml";
 // extension of the executables on Windows
 const std::string EXE_EXTENSION = ".exe";
+// section of the configuration file with the name of the default preset of each product
+const std::string DEFAULT_PRESETS_SECTION = "default";
+// special values of `ascli`: `@<type>:<value>`, only the content of a file is supported here
+const boost::regex SPECIAL_VALUE_REGEX(R"(\A@[a-z0-9]*:)");
+const std::string FILE_VALUE_PREFIX = "@file:";
 // environment variable with the main folder of the repository, optional
 const std::string DIR_TOP_VAR = "DIR_TOP";
 // values of `misc.level` in the configuration file
@@ -54,6 +63,31 @@ const boost::regex SECRETS_REGEX(
     boost::regex::perl | boost::regex::icase);
 // set from the configuration file (misc.show_secrets)
 bool show_secrets = false;
+
+/// @brief Find a value in the content of a configuration file.
+/// @param config content of the configuration file
+/// @param section name of the section
+/// @param name name of the parameter, with a dot if it is in a sub-section
+/// @return value, or a null node if not found
+YAML::Node find_value(const YAML::Node& config, const std::string& section, const std::string& name) {
+    std::vector<std::string> keys;
+    boost::algorithm::split(keys, name, boost::algorithm::is_any_of("."));
+    keys.insert(keys.begin(), section);
+    YAML::Node value = config;
+    for (const auto& key : keys) {
+        if (!value.IsMap()) {
+            return {};
+        }
+        // on a node that is not constant, `[]` would add the missing key to the configuration
+        const YAML::Node child = std::as_const(value)[key];
+        if (!child) {
+            return {};
+        }
+        // `reset` selects another node: `=` would modify the configuration
+        value.reset(child);
+    }
+    return value;
+}
 }  // namespace
 
 boost::log::sources::severity_logger<LogLevel> logger;
@@ -88,6 +122,28 @@ std::filesystem::path find_top_folder() {
     return folder;
 }
 
+std::string read_file(const std::filesystem::path& path) {
+    std::filesystem::path file_path = path;
+    if (!path.empty() && *path.begin() == "~") {
+        const char* home = std::getenv("HOME");
+        if (home == nullptr) {
+            // Windows
+            home = std::getenv("USERPROFILE");
+        }
+        if (home != nullptr) {
+            file_path = home / path.lexically_relative("~");
+        }
+    }
+    if (!std::filesystem::is_regular_file(file_path)) {
+        throw std::runtime_error("File not found: " + file_path.string());
+    }
+    std::ifstream file(file_path, std::ios::binary);
+    if (!file) {
+        throw std::runtime_error("Failed to open file: " + file_path.string());
+    }
+    return {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+}
+
 std::string mask_secrets(const std::string& text) {
     if (show_secrets) {
         return text;
@@ -115,19 +171,24 @@ Configuration::Configuration(const int argc, const char* const argv[])
     }
     _top_folder = find_top_folder();
     _paths = YAML::LoadFile((_top_folder / PATHS_FILE_REL).string());
+    _defaults = YAML::LoadFile(get_path("default_config").string());
     _config = YAML::LoadFile(get_path("main_config").string());
-    const auto level_name = param("misc", "level", "info");
+    const auto level_name = param("misc", "level");
     const auto level = LOG_LEVELS.find(level_name);
     if (level == LOG_LEVELS.end()) {
         throw std::invalid_argument("Invalid log level: " + level_name);
     }
-    show_secrets = param<bool>("misc", "show_secrets", false);
+    show_secrets = param<bool>("misc", "show_secrets");
     boost::log::core::get()->set_filter(boost::log::trivial::severity >= level->second);
 }
 
 const std::filesystem::path& Configuration::log_folder() const { return _log_folder; }
 
 const std::vector<std::string>& Configuration::file_list() const { return _file_list; }
+
+bool Configuration::verify(const std::string& section) const {
+    return !(param<bool>(section, "insecure", false) || param<bool>(section, "tls.insecure", false));
+}
 
 std::filesystem::path Configuration::get_path(const std::string& name) const {
     const YAML::Node relative_path = _paths[name];
@@ -163,6 +224,21 @@ void Configuration::add_sources(json::object& t_spec, const std::string& path) c
         sources.push_back(json::object{{"source", file}});
     }
     (*node)[last] = sources;
+}
+
+YAML::Node Configuration::find_param(const std::string& section, const std::string& name) const {
+    const YAML::Node preset = find_value(_config, DEFAULT_PRESETS_SECTION, section);
+    YAML::Node value = find_value(_config, preset.IsNull() ? section : preset.as<std::string>(), name);
+    if (value.IsNull()) {
+        value.reset(find_value(_defaults, section, name));
+    }
+    if (value.IsScalar() && boost::regex_search(value.Scalar(), SPECIAL_VALUE_REGEX)) {
+        if (!boost::algorithm::starts_with(value.Scalar(), FILE_VALUE_PREFIX)) {
+            throw std::invalid_argument("Special value not supported: " + section + "." + name);
+        }
+        return YAML::Node(read_file(value.Scalar().substr(FILE_VALUE_PREFIX.size())));
+    }
+    return value;
 }
 
 int run_sample(const int argc, const char* const argv[], void (*sample)(const Configuration& config)) {

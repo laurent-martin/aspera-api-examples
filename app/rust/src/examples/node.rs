@@ -23,7 +23,7 @@ async fn main() -> Result<()> {
 /// * `transfer_client` - transfer client
 async fn run(config: &Configuration, transfer_client: &mut TransferClient<'_>) -> Result<()> {
     let mut node_api = Rest::new(&config.param("node", "url", None)?)?;
-    node_api.set_verify(config.param_bool("node", "verify", Some(true))?)?;
+    node_api.set_verify(config.verify("node")?)?;
     node_api.set_auth_basic(
         &config.param("node", "username", None)?,
         &config.param("node", "password", None)?,

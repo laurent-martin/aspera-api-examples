@@ -25,7 +25,7 @@ module Utils
     # max wait time for a response of the server
     HTTP_TIMEOUT_SEC = 60
     # mandatory keys for bearer authentication
-    AUTH_DATA_KEYS = %i[token_url key_pem_path client_id client_secret iss aud sub].freeze
+    AUTH_DATA_KEYS = %i[token_url private_key client_id client_secret iss aud sub].freeze
 
     # Create a REST client.
     #
@@ -62,9 +62,9 @@ module Utils
       @headers['Authorization'] = Utils.basic_authorization(username, password)
     end
 
-    # Use OAuth 2 Bearer authentication, with a JWT signed with a private key.
+    # Use OAuth 2 Bearer authentication, with a JWT signed with a private key (PEM).
     #
-    # @param auth_data [Hash] `token_url`, `key_pem_path`, `client_id`, `client_secret`, `iss`, `aud`, `sub` (and `org`)
+    # @param auth_data [Hash] `token_url`, `private_key`, `client_id`, `client_secret`, `iss`, `aud`, `sub` (and `org`)
     # @return [void]
     def set_auth_bearer(auth_data)
       missing_keys = AUTH_DATA_KEYS.select { |key| auth_data[key].to_s.empty? }
@@ -91,7 +91,7 @@ module Utils
     def bearer_authorization(scope = nil)
       raise 'Auth data not set' if @auth_data.nil?
 
-      private_key = OpenSSL::PKey::RSA.new(File.read(@auth_data[:key_pem_path], encoding: 'UTF-8'))
+      private_key = OpenSSL::PKey::RSA.new(@auth_data[:private_key])
       now = Time.now.to_i
       jwt_payload = {
         'iss' => @auth_data[:iss], # issuer

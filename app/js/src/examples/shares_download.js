@@ -14,7 +14,7 @@ const transferClient = new TransferClient(config);
 try {
     // Shares has the same API as an HSTS, below `/node_api`
     const sharesApi = new Rest(`${config.param('shares', 'url')}/node_api`);
-    sharesApi.setVerify(config.param('shares', 'verify', true));
+    sharesApi.setVerify(config.verify('shares'));
     sharesApi.setAuthBasic(config.param('shares', 'username'), config.param('shares', 'password'));
 
     // path of the file in Shares: it starts with the name of a share

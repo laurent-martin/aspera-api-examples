@@ -106,24 +106,30 @@ is demo scaffolding for the HTML form: do not copy it.
 Refer to [the configuration section of the upper README.md](../README.md#configuration-file)
 to create `private/config.yaml`.
 
-This sample app uses these values from the config file (`private/config.yaml`):
+This sample app uses these values from the config file (`private/config.yaml`), with the names of `ascli`:
 
 ```yaml
-web:
-  port: 9080
 node:
   url: https://node.example.com:9092
-  verify: false
   username: <NODE_USER>
   password: <NODE_PASSWORD>
+  # only for a development server with a self-signed certificate
+  insecure: true
 server:
   url: ssh://eudemo.asperademo.com:33001
   username: <SERVER_USER>
-  file_download: /aspera-test-dir-small/10MB.1
-  folder_upload: /Upload
 httpgw:
   url: https://mygw.example.com/aspera/http-gwy
 ```
+
+As in the other samples:
+
+- If the section `default` gives the name of a preset for `node`, `server` or `httpgw`,
+  the values come from the section with this name.
+- The values that are not in this file come from [`config/defaults.yaml`](../config/defaults.yaml):
+  `web.port`, `server.file_download` and `server.folder_upload`.
+- The option `insecure` can also be `tls.insecure` (`insecure` in the sub-section `tls`).
+- A value `@file:<PATH>` is replaced by the content of the file.
 
 The server reads the configuration file, and the browser gets only the values it needs.
 
@@ -136,7 +142,7 @@ The server reads the configuration file, and the browser gets only the values it
 > [!NOTE]
 > Node credentials can be either a node user or an access key.
 > As the use of SSH credentials is not recommended,
-> you may leave `server.url` and `server.username` empty:
+> you may omit `server.url` and `server.username`:
 > `server.file_download` and `server.folder_upload` pre-fill the file to download and the upload folder.
 > The `httpgw` section can also be ignored if you do not want to use HTTP Gateway.
 
@@ -202,8 +208,8 @@ curl -X POST http://127.0.0.1:9080/api/tspec -H 'Content-Type: application/json'
 
 Once the runtime is started:
 
-- `express` serves the API on `127.0.0.1`, port `9080` (`web.port` in `private/config.yaml`;
-  if you change it, also update the `/api` proxy target in `vite.config.ts`)
+- `express` serves the API on `127.0.0.1`, port `9080` (`web.port` in `config/defaults.yaml`;
+  to use another port, set it in `private/config.yaml`, and also update the `/api` proxy target in `vite.config.ts`)
 - `vite` serves the client app and works as a reverse proxy for the server API,
   on `127.0.0.1`, port `5173` (`server.host` and `server.port` in `vite.config.ts`)
 

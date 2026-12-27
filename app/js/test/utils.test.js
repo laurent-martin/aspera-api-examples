@@ -8,7 +8,7 @@ import path from 'node:path';
 import { Readable } from 'node:stream';
 import { test } from 'node:test';
 
-import { Configuration, basicAuthorization, maskSecrets } from '../src/utils/configuration.js';
+import { Configuration, basicAuthorization, maskSecrets, readFile } from '../src/utils/configuration.js';
 import { AsCmd, decodeFields, quoteArgument, readResults } from '../src/utils/server.js';
 import { ascpLevel, readPortFile, transferSpecFromSetup } from '../src/utils/transfer_client.js';
 
@@ -77,12 +77,25 @@ testVectors('add_sources', (vector) =>
     }),
 );
 
-for (const group of ['param', 'param_bool']) {
-    testVectors(group, (vector) => {
-        const config = configuration(['file']);
-        return check(vector, () => config.param(vector.section, vector.name, vector.default));
-    });
-}
+testVectors('param', (vector) => {
+    const config = configuration(['file']);
+    return check(vector, () => config.param(vector.section, vector.name, vector.default));
+});
+
+testVectors('param_bool', (vector) => {
+    const config = configuration(['file']);
+    return check(vector, () => config.paramBool(vector.section, vector.name, vector.default));
+});
+
+testVectors('verify', (vector) => {
+    const config = configuration(['file']);
+    return check(vector, () => config.verify(vector.section));
+});
+
+testVectors('read_file', (vector) => {
+    const config = configuration(['file']);
+    assert.ok(readFile(config.getPath(vector.path_name)).startsWith(vector.expected_start));
+});
 
 testVectors('get_path', (vector) => {
     const config = configuration(['file']);

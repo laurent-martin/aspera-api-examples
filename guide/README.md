@@ -2040,7 +2040,7 @@ If a transfer works with `ascp` or `ascli` and not in your code, compare the two
 | The transfer works, but the package does not show the files (AoC) | Missing `tags`, or wrong `package_id` or `node_id` in them | Rebuild the transfer spec as in the `aoc` sample |
 | Faspex transfer spec refused by the Transfer Daemon | The `authentication` key was left in the transfer spec | Remove it, as the samples do |
 | Node API returns `{}` or an unexpected empty body | Some known errors have no error body | Treat an empty JSON as an error (see [Error Handling](#error-handling)) |
-| Certificate error calling an HTTPS API | Self-signed certificate on a test server | In the samples, set `verify: false` for this server in the configuration file. In production, install the CA certificate: do not disable verification |
+| Certificate error calling an HTTPS API | Self-signed certificate on a test server | In the samples, set `insecure` to `true` in the preset of this server: see [Add a server](../README.md#add-a-server). In production, install the CA certificate: do not disable verification |
 | A rate lower than expected | The license, `aspera.conf` or the transfer spec (`target_rate_kbps`) limit the rate, or the network is the limit | Check the license limit with `ascp -A`, then the rate parameters of the transfer spec and the server |
 
 ### Before asking for help

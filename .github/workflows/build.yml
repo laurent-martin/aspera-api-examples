@@ -43,7 +43,16 @@ jobs:
         with:
           dotnet-version: "10.0.x"
       - run: tools/get_sdk.sh
-      - run: mkdir -p private && cp config/config.tmpl private/config.yaml
+      # steps 1 and 2 of the Quick start of README.md: portable package of ascli, configuration file
+      - name: ascli
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download --repo IBM/aspera-cli --pattern '*-windows-x86_64-portable.zip' --output tmp/ascli.zip
+          mkdir tmp/ascli
+          tar -xf tmp/ascli.zip -C tmp/ascli
+          tmp/ascli/ascli.cmd config initdemo --config-file=private/config.yaml
       # unit tests, then start and stop the daemon
       - name: Python
         working-directory: app/python

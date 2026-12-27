@@ -42,16 +42,18 @@ const config = new Configuration();
 const transferClient = new TransferClient(config);
 
 try {
+    // URL of the organization: https://<ORG>.ibmaspera.com
+    const organization = new URL(config.param('aoc', 'url')).hostname.split('.')[0];
     const aocApi = new Rest(AOC_API_URL);
     aocApi.setAuthBearer({
-        token_url: `${AOC_API_URL}/oauth2/${config.param('aoc', 'org')}/token`,
-        key_pem_path: config.param('aoc', 'private_key'),
+        token_url: `${AOC_API_URL}/oauth2/${organization}/token`,
+        private_key: config.param('aoc', 'private_key'),
         client_id: config.param('aoc', 'client_id'),
         client_secret: config.param('aoc', 'client_secret'),
         iss: config.param('aoc', 'client_id'),
         aud: AOC_TOKEN_AUDIENCE,
-        sub: config.param('aoc', 'user_email'),
-        org: config.param('aoc', 'org'),
+        sub: config.param('aoc', 'username'),
+        org: organization,
     });
     await aocApi.setDefaultScope('user:all');
 

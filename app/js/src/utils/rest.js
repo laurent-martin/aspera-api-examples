@@ -2,7 +2,6 @@
  * Simple REST client.
  */
 import { randomUUID } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
 
 import jwt from 'jsonwebtoken';
 import { Agent, fetch } from 'undici';
@@ -19,7 +18,7 @@ const GRANT_TYPE_JWT = 'urn:ietf:params:oauth:grant-type:jwt-bearer';
 // max wait time for a response of the server
 const HTTP_TIMEOUT_SEC = 60;
 // mandatory keys for bearer authentication
-const AUTH_DATA_KEYS = ['token_url', 'key_pem_path', 'client_id', 'client_secret', 'iss', 'aud', 'sub'];
+const AUTH_DATA_KEYS = ['token_url', 'private_key', 'client_id', 'client_secret', 'iss', 'aud', 'sub'];
 
 /**
  * Simple REST client, with Basic or OAuth 2 JWT Bearer authentication.
@@ -66,8 +65,8 @@ export class Rest {
     }
 
     /**
-     * Use OAuth 2 Bearer authentication, with a JWT signed with a private key.
-     * @param {object} authData `token_url`, `key_pem_path`, `client_id`, `client_secret`, `iss`, `aud`, `sub` (and `org`)
+     * Use OAuth 2 Bearer authentication, with a JWT signed with a private key (PEM).
+     * @param {object} authData `token_url`, `private_key`, `client_id`, `client_secret`, `iss`, `aud`, `sub` (and `org`)
      */
     setAuthBearer(authData) {
         const missingKeys = AUTH_DATA_KEYS.filter((key) => !authData[key]);
@@ -97,7 +96,6 @@ export class Rest {
         if (this.#authData === null) {
             throw new Error('Auth data not set');
         }
-        const privateKeyPem = await readFile(this.#authData.key_pem_path, 'utf8');
         const now = Math.floor(Date.now() / 1000);
         const jwtPayload = {
             iss: this.#authData.iss, // issuer
@@ -114,7 +112,7 @@ export class Rest {
         const tokenParameters = {
             client_id: this.#authData.client_id,
             grant_type: GRANT_TYPE_JWT,
-            assertion: jwt.sign(jwtPayload, privateKeyPem, { algorithm: 'RS256' }),
+            assertion: jwt.sign(jwtPayload, this.#authData.private_key, { algorithm: 'RS256' }),
         };
         if (scope !== null) {
             tokenParameters.scope = scope;

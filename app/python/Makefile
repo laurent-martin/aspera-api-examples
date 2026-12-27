@@ -1,6 +1,6 @@
 DIR_TOP=$(realpath ../..)/
 TEST_CASES=minimal server server_v2 server_download server_resume server_paths node node_v2 node_files shares shares_download faspex5 faspex5_download faspex5_remote aoc aoc_files cos cos_node
-# not run by `make all`: needs a file of service credentials (section `coscreds`)
+# not run by `make all`: needs service credentials (parameter `service_credentials` of `cos`)
 OTHER_SAMPLES=cos_transfers
 include $(DIR_TOP)common.mak
 # location of sample code

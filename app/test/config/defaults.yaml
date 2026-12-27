@@ -1,0 +1,9 @@
+# default settings of the unit tests: see ../README.md
+misc:
+  show_secrets: false
+section:
+  string: not used
+  only_default: default value
+product:
+  string: not used
+  only_default: default value of product

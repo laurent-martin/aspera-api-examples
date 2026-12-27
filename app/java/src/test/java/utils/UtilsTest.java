@@ -59,6 +59,8 @@ class UtilsTest {
             assertTrue(message.startsWith(vector.getString("error")), message);
         } else if (vector.has("expected_end")) {
             assertTrue(function.call().toString().endsWith(vector.getString("expected_end")));
+        } else if (vector.has("expected_start")) {
+            assertTrue(function.call().toString().startsWith(vector.getString("expected_start")));
         } else if (vector.get("expected") instanceof JSONObject expected) {
             assertTrue(expected.similar(function.call()));
         } else {
@@ -128,6 +130,21 @@ class UtilsTest {
     @Test
     void paramInt() throws IOException {
         assertEquals(10, new Configuration("file").paramInt("section", "number", null));
+    }
+
+    @TestFactory
+    List<DynamicTest> verify() throws IOException {
+        Configuration config = new Configuration("file");
+        return tests("verify", vector -> config.verify(vector.getString("section")));
+    }
+
+    @TestFactory
+    List<DynamicTest> readFile() throws IOException {
+        Configuration config = new Configuration("file");
+        return tests(
+                "read_file",
+                vector -> Configuration.readFile(
+                        config.getPath(vector.getString("path_name")).toString()));
     }
 
     @TestFactory

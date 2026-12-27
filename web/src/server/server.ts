@@ -5,6 +5,7 @@
 import express, { Request, Response } from "express";
 import yaml from "js-yaml";
 import fs from "fs";
+import os from "os";
 import path from "path";
 import { Agent, setGlobalDispatcher } from "undici";
 
@@ -23,29 +24,8 @@ interface TSpecRequestBody {
   basic_secret?: string;
 }
 
-/**
- * Configuration file: the values that this app uses.
- */
-interface ServerConfig {
-  web: {
-    port: number;
-  };
-  node: {
-    url: string;
-    username: string;
-    password: string;
-    verify: boolean;
-  };
-  server?: {
-    url?: string;
-    username?: string;
-    file_download?: string;
-    folder_upload?: string;
-  };
-  httpgw?: {
-    url?: string;
-  };
-}
+/** Content of a configuration file: sections with parameters. */
+type ConfigFile = Record<string, any>;
 
 /**
  * Values of the configuration that the browser needs: no secret.
@@ -115,9 +95,99 @@ function getPath(name: string): string {
   return getAbsPath(paths[name]);
 }
 
-const config = yaml.load(
-  fs.readFileSync(getPath("main_config"), "utf8")
-) as ServerConfig;
+/**
+ * Read a YAML file.
+ *
+ * The error of the YAML library has the content of the file, with its secrets: display only the line.
+ * @param filePath path of the file
+ * @returns content of the file
+ */
+function readYaml(filePath: string): ConfigFile {
+  const text = fs.readFileSync(filePath, "utf8");
+  try {
+    return yaml.load(text) as ConfigFile;
+  } catch (error: any) {
+    throw new Error(`Invalid YAML file: ${filePath}, line ${(error.mark?.line ?? 0) + 1}`);
+  }
+}
+
+/** Configuration file, the one of `ascli`: it has one preset (section) for each server. */
+const config = readYaml(getPath("main_config"));
+
+/** Default settings of the samples */
+const defaults = readYaml(getPath("default_config"));
+
+/**
+ * Find a value in the content of a configuration file.
+ * @param content content of the configuration file
+ * @param section name of the section
+ * @param name name of the parameter, with a dot if it is in a sub-section
+ * @returns value, or undefined if not found
+ */
+function findValue(content: ConfigFile, section: string, name: string): any {
+  let value: any = content[section];
+  for (const key of name.split(".")) {
+    if (value === null || typeof value !== "object" || Array.isArray(value)) {
+      return undefined;
+    }
+    value = value[key];
+  }
+  return value ?? undefined;
+}
+
+/**
+ * Get a parameter from the configuration file, else from the default settings of the samples.
+ *
+ * The parameters of a product are in its default preset of `ascli`, else in the section with its name.
+ * @param section product: `server`, `node`..., or section with settings of the samples
+ * @param name name of the parameter, with a dot if it is in a sub-section
+ * @param mandatory false: the parameter can be absent
+ * @returns value of the parameter, or undefined if it is absent and not mandatory
+ */
+function param(section: string, name: string, mandatory = true): any {
+  const preset = config.default?.[section] ?? section;
+  const value = findValue(config, preset, name) ?? findValue(defaults, section, name);
+  if (value === undefined && mandatory) {
+    throw new Error(`Configuration parameter not found: ${section}.${name}`);
+  }
+  // special values of `ascli`: `@<type>:<value>`, only the content of a file is supported here
+  if (typeof value === "string" && /^@[a-z0-9]*:/.test(value)) {
+    if (!value.startsWith("@file:")) {
+      throw new Error(`Special value not supported: ${section}.${name}`);
+    }
+    // `~` is the home folder of the user
+    const filePath = value.slice("@file:".length).replace(/^~(?=$|[/\\])/, () => os.homedir());
+    if (!fs.existsSync(filePath)) {
+      throw new Error(`File not found: ${filePath}`);
+    }
+    return fs.readFileSync(filePath, "utf8");
+  }
+  return value;
+}
+
+/**
+ * Get an optional boolean parameter.
+ * @param section product: `server`, `node`..., or section with settings of the samples
+ * @param name name of the parameter, with a dot if it is in a sub-section
+ * @returns value of the parameter, or false if it is absent
+ */
+function paramBool(section: string, name: string): boolean {
+  const value = param(section, name, false) ?? false;
+  // for this YAML library, `yes` and `no` are strings
+  if (typeof value !== "boolean") {
+    throw new Error(`Invalid configuration parameter: ${section}.${name}`);
+  }
+  return value;
+}
+
+/** Port of the API server */
+const webPort: number = param("web", "port");
+/** Node API of HSTS: these values stay in the server */
+const nodeUrl: string = param("node", "url");
+const nodeUsername: string = param("node", "username");
+const nodePassword: string = param("node", "password");
+/** true: do not verify the certificate. The name of the option depends on the version of `ascli`. */
+const nodeInsecure = paramBool("node", "insecure") || paramBool("node", "tls.insecure");
 
 /**
  * Allow-list of the values sent to the browser by `GET /api/config`.
@@ -126,13 +196,13 @@ const config = yaml.load(
  */
 const clientConfig: ClientConfig = {
   httpgw: {
-    url: config.httpgw?.url,
+    url: param("httpgw", "url", false),
   },
   server: {
-    url: config.server?.url,
-    username: config.server?.username,
-    file_download: config.server?.file_download,
-    folder_upload: config.server?.folder_upload,
+    url: param("server", "url", false),
+    username: param("server", "username", false),
+    file_download: param("server", "file_download", false),
+    folder_upload: param("server", "folder_upload", false),
   },
 };
 
@@ -140,7 +210,7 @@ const clientConfig: ClientConfig = {
 // TLS override (test only)
 // --------------------------------------------------
 
-if (!config.node.verify) {
+if (nodeInsecure) {
   setGlobalDispatcher(
     new Agent({
       connect: { rejectUnauthorized: false },
@@ -195,8 +265,8 @@ app.post(
       // and rejects the request otherwise.
       // This demo has no user: it accepts any path, within the limits of the node user or access key.
 
-      let nodeUser = config.node.username;
-      let nodePass = config.node.password;
+      let nodeUser = nodeUsername;
+      let nodePass = nodePassword;
       if (basic_token) {
         // Basic token (test only): the user types the access key and its secret, and they return in the token.
         // Never use the node credentials of the configuration here: the browser would receive them.
@@ -212,7 +282,7 @@ app.post(
 
       // Call Aspera HSTS Node API for transfer authorization.
       const response = await fetch(
-        `${config.node.url}/files/${operation}_setup`,
+        `${nodeUrl}/files/${operation}_setup`,
         {
           method: "POST",
           headers: {
@@ -280,7 +350,7 @@ app.get("/", (req, res) => {
 </head>
 <body>
   <h1>Aspera Demo — API server</h1>
-  <p>This port (<code>${config.web.port}</code>) exposes the REST API only and serves no UI.</p>
+  <p>This port (<code>${webPort}</code>) exposes the REST API only and serves no UI.</p>
   <p>Open the application at <a href="${viteUrl}">${viteUrl}</a> (Vite dev server).</p>
 </body>
 </html>`);
@@ -306,6 +376,6 @@ app.use(express.static(publicFolder));
 // Local address only: this demo API has no user authentication.
 // The Vite dev server proxies `/api` to this address.
 const listenAddress = "127.0.0.1";
-server = app.listen(config.web.port, listenAddress, () => {
-  console.log(`API server listening on http://${listenAddress}:${config.web.port}`);
+server = app.listen(webPort, listenAddress, () => {
+  console.log(`API server listening on http://${listenAddress}:${webPort}`);
 });

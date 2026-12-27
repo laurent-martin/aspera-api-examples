@@ -21,7 +21,7 @@ public sealed class Rest : IDisposable
     private static readonly TimeSpan HttpTimeout = TimeSpan.FromSeconds(60);
     // mandatory keys for bearer authentication
     private static readonly string[] AuthDataKeys =
-        ["token_url", "key_pem_path", "client_id", "client_secret", "iss", "aud", "sub"];
+        ["token_url", "private_key", "client_id", "client_secret", "iss", "aud", "sub"];
 
     private readonly string _baseUrl;
     private readonly HttpClient _httpClient;
@@ -84,10 +84,10 @@ public sealed class Rest : IDisposable
     }
 
     /// <summary>
-    /// Use OAuth 2 Bearer authentication, with a JWT signed with a private key.
+    /// Use OAuth 2 Bearer authentication, with a JWT signed with a private key (PEM).
     /// </summary>
     /// <param name="authData">
-    /// <c>token_url</c>, <c>key_pem_path</c>, <c>client_id</c>, <c>client_secret</c>, <c>iss</c>, <c>aud</c>,
+    /// <c>token_url</c>, <c>private_key</c>, <c>client_id</c>, <c>client_secret</c>, <c>iss</c>, <c>aud</c>,
     /// <c>sub</c> (and <c>org</c>)
     /// </param>
     public void SetAuthBearer(Dictionary<string, string> authData)
@@ -122,7 +122,6 @@ public sealed class Rest : IDisposable
         {
             throw new InvalidOperationException("Auth data not set");
         }
-        var privateKeyPem = await File.ReadAllTextAsync(_authData["key_pem_path"]);
         var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         var jwtPayload = new JsonObject
         {
@@ -142,7 +141,7 @@ public sealed class Rest : IDisposable
         {
             ["client_id"] = _authData["client_id"],
             ["grant_type"] = GrantTypeJwt,
-            ["assertion"] = EncodeJwt(jwtPayload, privateKeyPem),
+            ["assertion"] = EncodeJwt(jwtPayload, _authData["private_key"]),
         };
         if (scope != null)
         {

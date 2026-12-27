@@ -10,6 +10,7 @@ namespace Utils;
 /// <summary>
 /// Configuration of the samples.
 /// It has the parameters of the configuration file, the files to transfer from the command line, and sets up logs.
+/// The configuration file is the one of <c>ascli</c>: it has one preset (section) for each server.
 /// </summary>
 public class Configuration
 {
@@ -17,6 +18,11 @@ public class Configuration
     private const string PathsFileRel = "config/paths.yaml";
     // extension of the executables on Windows
     private const string ExeExtension = ".exe";
+    // section of the configuration file with the name of the default preset of each product
+    private const string DefaultPresetsSection = "default";
+    // special values of `ascli`: `@<type>:<value>`, only the content of a file is supported here
+    private static readonly Regex SpecialValueRegex = new("^@[a-z0-9]*:", RegexOptions.CultureInvariant);
+    private const string FileValuePrefix = "@file:";
     // environment variable with the main folder of the repository, optional
     private const string DirTopVar = "DIR_TOP";
     // values of `misc.level` in the configuration file
@@ -57,7 +63,9 @@ public class Configuration
     private readonly string[] _fileList;
     private readonly string _topFolder;
     private readonly Dictionary<string, string> _paths;
-    private readonly Dictionary<string, Dictionary<string, string?>?> _config;
+    // all scalars are strings, sub-sections are dictionaries
+    private readonly Dictionary<string, object?> _defaults;
+    private readonly Dictionary<string, object?> _config;
 
     /// <summary>
     /// Read the configuration file, and set up logs.
@@ -74,15 +82,17 @@ public class Configuration
         var yaml = new DeserializerBuilder().Build();
         _paths = yaml.Deserialize<Dictionary<string, string>>(
             File.ReadAllText(Path.Combine(_topFolder, PathsFileRel)));
-        _config = yaml.Deserialize<Dictionary<string, Dictionary<string, string?>?>>(
+        _defaults = yaml.Deserialize<Dictionary<string, object?>>(
+            File.ReadAllText(GetPath("default_config")));
+        _config = yaml.Deserialize<Dictionary<string, object?>>(
             File.ReadAllText(GetPath("main_config")));
         LogFolder = Path.GetTempPath();
-        var levelName = Param("misc", "level", "info");
+        var levelName = Param("misc", "level");
         if (!LogLevels.TryGetValue(levelName, out var level))
         {
             throw new InvalidOperationException($"Invalid log level: {levelName}");
         }
-        _showSecrets = ParamBool("misc", "show_secrets", false);
+        _showSecrets = ParamBool("misc", "show_secrets");
         Log.Level = level;
     }
 
@@ -90,29 +100,59 @@ public class Configuration
     public string LogFolder { get; }
 
     /// <summary>
-    /// Get a parameter from the configuration file.
+    /// Get a parameter from the configuration file, else from the default settings of the samples.
+    /// The parameters of a product are in its default preset of <c>ascli</c>, else in the section with its name.
     /// </summary>
-    /// <param name="section">section in the configuration file</param>
-    /// <param name="name">name of the parameter in the section</param>
+    /// <param name="section">
+    /// product: <c>server</c>, <c>node</c>, <c>faspex5</c>..., or section with settings of the samples
+    /// </param>
+    /// <param name="name">name of the parameter, with a dot if it is in a sub-section</param>
     /// <param name="defaultValue">value if the parameter is not set, else the parameter is mandatory</param>
     /// <returns>value of the parameter</returns>
     public string Param(string section, string name, string? defaultValue = null)
     {
-        return _config.GetValueOrDefault(section)?.GetValueOrDefault(name)
+        var preset = FindValue(_config, DefaultPresetsSection, section) ?? section;
+        var value = FindValue(_config, preset, name)
+            ?? FindValue(_defaults, section, name)
             ?? defaultValue
             ?? throw new KeyNotFoundException($"Configuration parameter not found: {section}.{name}");
+        if (SpecialValueRegex.IsMatch(value))
+        {
+            if (!value.StartsWith(FileValuePrefix, StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException($"Special value not supported: {section}.{name}");
+            }
+            return ReadFile(value[FileValuePrefix.Length..]);
+        }
+        return value;
     }
 
     /// <summary>
-    /// Get a boolean parameter from the configuration file.
+    /// Get a boolean parameter from the configuration file, else from the default settings of the samples.
+    /// The parameters of a product are in its default preset of <c>ascli</c>, else in the section with its name.
     /// </summary>
-    /// <param name="section">section in the configuration file</param>
-    /// <param name="name">name of the parameter in the section</param>
+    /// <param name="section">
+    /// product: <c>server</c>, <c>node</c>, <c>faspex5</c>..., or section with settings of the samples
+    /// </param>
+    /// <param name="name">name of the parameter, with a dot if it is in a sub-section</param>
     /// <param name="defaultValue">value if the parameter is not set, else the parameter is mandatory</param>
     /// <returns>value of the parameter</returns>
     public bool ParamBool(string section, string name, bool? defaultValue = null)
     {
-        return bool.Parse(Param(section, name, defaultValue?.ToString()));
+        return bool.TryParse(Param(section, name, defaultValue?.ToString()), out var value)
+            ? value
+            : throw new InvalidOperationException($"Invalid configuration parameter: {section}.{name}");
+    }
+
+    /// <summary>
+    /// Tell if the certificate of the server must be verified: yes, unless the preset has the option <c>insecure</c>.
+    /// The name of this option of <c>ascli</c> is <c>insecure</c> or <c>tls.insecure</c>, depending on the version.
+    /// </summary>
+    /// <param name="section">product: <c>node</c>, <c>faspex5</c>...</param>
+    /// <returns>false for development servers with a self-signed certificate</returns>
+    public bool Verify(string section)
+    {
+        return !(ParamBool(section, "insecure", false) || ParamBool(section, "tls.insecure", false));
     }
 
     /// <summary>
@@ -156,6 +196,40 @@ public class Configuration
                 ?? throw new InvalidOperationException($"Invalid path in transfer spec: {path}");
         }
         node[keys[^1]] = new JsonArray([.. _fileList.Select(file => new JsonObject { ["source"] = file })]);
+    }
+
+    /// <summary>
+    /// Find a value in the content of a configuration file.
+    /// </summary>
+    /// <param name="config">content of the configuration file</param>
+    /// <param name="section">name of the section</param>
+    /// <param name="name">name of the parameter, with a dot if it is in a sub-section</param>
+    /// <returns>value, or none if not found</returns>
+    private static string? FindValue(Dictionary<string, object?> config, string section, string name)
+    {
+        var value = config.GetValueOrDefault(section);
+        foreach (var key in name.Split('.'))
+        {
+            value = (value as Dictionary<object, object?>)?.GetValueOrDefault(key);
+        }
+        return value as string;
+    }
+
+    /// <summary>
+    /// Read a text file, for example a private key.
+    /// </summary>
+    /// <param name="path">path of the file, <c>~</c> is the home folder of the user</param>
+    /// <returns>content of the file</returns>
+    public static string ReadFile(string path)
+    {
+        var filePath = path.StartsWith('~')
+            ? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) + path[1..]
+            : path;
+        if (!File.Exists(filePath))
+        {
+            throw new FileNotFoundException($"File not found: {filePath}");
+        }
+        return File.ReadAllText(filePath);
     }
 
     /// <summary>

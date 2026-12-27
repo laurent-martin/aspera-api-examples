@@ -10,3 +10,21 @@ section:
   number: 10
   "false": false
   empty:
+  special: "@env:HOME"
+  missing_file: "@file:/does_not_exist"
+  sub_section:
+    string: value in sub-section
+# default preset of each product, as in the file of `ascli`
+default:
+  product: my_preset
+  no_preset:
+my_preset:
+  string: value of preset
+  insecure: true
+no_preset:
+  string: value of section
+old_name:
+  insecure: false
+new_name:
+  tls:
+    insecure: true

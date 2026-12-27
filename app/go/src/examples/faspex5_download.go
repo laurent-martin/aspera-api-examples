@@ -37,7 +37,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	verify, err := config.ParamBool("faspex5", "verify", true)
+	verify, err := config.Verify("faspex5")
 	if err != nil {
 		return err
 	}
@@ -45,7 +45,7 @@ func run() error {
 	faspexAPI.SetVerify(verify)
 	if err := faspexAPI.SetAuthBearer(map[string]string{
 		"token_url":     faspex["url"] + faspexTokenPath,
-		"key_pem_path":  faspex["private_key"],
+		"private_key":   faspex["private_key"],
 		"client_id":     faspex["client_id"],
 		"client_secret": faspex["client_secret"],
 		"iss":           faspex["client_id"],
