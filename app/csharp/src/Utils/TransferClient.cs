@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
+using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Text.Json.Nodes;
 using Google.Protobuf.Reflection;
@@ -102,10 +103,33 @@ public class TransferClient
     }
 
     /// <summary>
+    /// Throw an exception if a server already listens on the port: the client would use that one.
+    /// </summary>
+    private async Task CheckPortFreeAsync()
+    {
+        using var client = new TcpClient();
+        using var cancellation = new CancellationTokenSource(ConnectTimeout);
+        try
+        {
+            await client.ConnectAsync(_serverAddress, _serverPort, cancellation.Token);
+        }
+        catch (Exception e) when (e is SocketException or OperationCanceledException)
+        {
+            // nothing listens on this port
+            return;
+        }
+        throw new InvalidOperationException($"Port already used: {_serverAddress}:{_serverPort}");
+    }
+
+    /// <summary>
     /// Start the daemon, with its configuration, output and logs in a new folder of the log folder.
     /// </summary>
     private async Task StartDaemonAsync()
     {
+        if (_configuredPort != 0)
+        {
+            await CheckPortFreeAsync();
+        }
         // samples run at the same time do not share files
         _daemonFolder = Path.Combine(_config.LogFolder, $"{_daemonName}.{Path.GetRandomFileName()}");
         CreatePrivateFolder(_daemonFolder);
@@ -429,8 +453,17 @@ public class TransferClient
         {
             throw new InvalidOperationException($"Node API error: {error["user_message"]}");
         }
-        return result?["transfer_spec"] as JsonObject
+        var transferSpec = result?["transfer_spec"] as JsonObject
             ?? throw new InvalidOperationException("No transfer spec in Node API response");
+        // fingerprint of the SSH host key of the server:
+        // the name is different in the Transfer Daemon, which ignores `sshfp`
+        var fingerprint = (string?)transferSpec["sshfp"];
+        transferSpec.Remove("sshfp");
+        if (!string.IsNullOrEmpty(fingerprint))
+        {
+            transferSpec["ssh_fingerprint"] = fingerprint;
+        }
+        return transferSpec;
     }
 
     /// <summary>

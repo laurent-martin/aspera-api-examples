@@ -4,6 +4,7 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdir, mkdtemp, open, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import net from 'node:net';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { promisify } from 'node:util';
@@ -90,9 +91,28 @@ export class TransferClient {
     }
 
     /**
+     * Throw an exception if a server already listens on the port: the client would use that one.
+     */
+    async checkPortFree() {
+        const socket = net.connect({ host: this.#serverAddress, port: this.#serverPort });
+        try {
+            await once(socket, 'connect', { signal: AbortSignal.timeout(CONNECT_TIMEOUT_SEC * 1000) });
+        } catch {
+            // nothing listens on this port
+            return;
+        } finally {
+            socket.destroy();
+        }
+        throw new Error(`Port already used: ${this.#serverAddress}:${this.#serverPort}`);
+    }
+
+    /**
      * Start the daemon, with its configuration, output and logs in a new folder of the log folder.
      */
     async startDaemon() {
+        if (this.#configuredPort !== 0) {
+            await this.checkPortFree();
+        }
         // samples run at the same time do not share files
         this.#daemonFolder = await mkdtemp(path.join(this.#config.logFolder, `${this.#daemonName}.`));
         const fileBase = path.join(this.#daemonFolder, this.#daemonName);
@@ -335,7 +355,15 @@ export function transferSpecFromSetup(responseData) {
     if (!result?.transfer_spec) {
         throw new Error('No transfer spec in Node API response');
     }
-    return result.transfer_spec;
+    const transferSpec = result.transfer_spec;
+    // fingerprint of the SSH host key of the server:
+    // the name is different in the Transfer Daemon, which ignores `sshfp`
+    const fingerprint = transferSpec.sshfp;
+    delete transferSpec.sshfp;
+    if (fingerprint) {
+        transferSpec.ssh_fingerprint = fingerprint;
+    }
+    return transferSpec;
 }
 
 /**

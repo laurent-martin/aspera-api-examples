@@ -69,6 +69,9 @@ public:
     /// @param conf_file path of the configuration file
     void create_config_file(const std::string& conf_file) const;
 
+    /// @brief Throw an exception if a server already listens on the port: the client would use that one.
+    void check_port_free() const;
+
     /// @brief Start the daemon, with its configuration, output and logs in a new folder of the log folder.
     void start_daemon();
 

@@ -164,7 +164,8 @@ func NewAsCmdRemote(host string, port int, username, password string, protocol i
 	connection, err := ssh.Dial("tcp", net.JoinHostPort(host, strconv.Itoa(port)), &ssh.ClientConfig{
 		User: username,
 		Auth: []ssh.AuthMethod{ssh.Password(password)},
-		// for tests only: in production, verify the host key of the server, else another server can take its place
+		// for tests only: accepts any server, also a false one that gets the password
+		// in production, verify the host key: `knownhosts.New` (file `known_hosts`) or `ssh.FixedHostKey`
 		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
 		Timeout:         sshConnectTimeout,
 	})

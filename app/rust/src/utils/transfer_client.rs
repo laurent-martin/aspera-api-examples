@@ -12,6 +12,7 @@ use std::fs::{self, DirBuilder, File};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+use tokio::net::TcpStream;
 use tokio::process::{Child, Command};
 use tokio::time::{sleep, timeout};
 use tonic::Status;
@@ -106,8 +107,22 @@ impl<'a> TransferClient<'a> {
         Ok(())
     }
 
+    /// Return an error if a server already listens on the port: the client would use that one.
+    async fn check_port_free(&self) -> Result<()> {
+        let address = format!("{}:{}", self.server_address, self.server_port);
+        // the connection, if any, is closed at once
+        if let Ok(Ok(_)) = timeout(CONNECT_TIMEOUT, TcpStream::connect(&address)).await {
+            bail!("Port already used: {address}");
+        }
+        // nothing listens on this port
+        Ok(())
+    }
+
     /// Start the daemon, with its configuration, output and logs in a new folder of the log folder.
     async fn start_daemon(&mut self) -> Result<()> {
+        if self.configured_port != 0 {
+            self.check_port_free().await?;
+        }
         // samples run at the same time do not share files
         let folder_name = format!("{}.{}", self.daemon_name, Uuid::new_v4());
         self.daemon_folder = self.config.log_folder.join(folder_name);
@@ -404,10 +419,19 @@ pub fn transfer_spec_from_setup(response_data: &Value) -> Result<Value> {
             );
         }
     }
-    result
+    let mut transfer_spec = result
         .get("transfer_spec")
         .cloned()
-        .context("No transfer spec in Node API response")
+        .context("No transfer spec in Node API response")?;
+    // fingerprint of the SSH host key of the server:
+    // the name is different in the Transfer Daemon, which ignores `sshfp`
+    if let Some(fields) = transfer_spec.as_object_mut()
+        && let Some(Value::String(fingerprint)) = fields.shift_remove("sshfp")
+        && !fingerprint.is_empty()
+    {
+        fields.insert("ssh_fingerprint".to_string(), fingerprint.into());
+    }
+    Ok(transfer_spec)
 }
 
 /// Read the port of the daemon in its port file `transferd.<port>.optport`, in its `runtime_dir`.

@@ -5,6 +5,7 @@
 #include <boost/algorithm/string/join.hpp>
 #include <boost/algorithm/string/trim.hpp>
 #include <boost/asio/io_context.hpp>
+#include <boost/asio/ip/tcp.hpp>
 #include <boost/process.hpp>
 #include <boost/url/url.hpp>
 #include <chrono>
@@ -153,11 +154,21 @@ json::object transfer_spec_from_setup(const json::value& response_data) {
             throw std::runtime_error("Node API error: " + json::value_to<std::string>(error->at("user_message")));
         }
     }
-    const json::value* const transfer_spec = result.if_contains("transfer_spec");
-    if (transfer_spec == nullptr) {
+    const json::value* const item = result.if_contains("transfer_spec");
+    if (item == nullptr) {
         throw std::runtime_error("No transfer spec in Node API response");
     }
-    return transfer_spec->as_object();
+    json::object transfer_spec = item->as_object();
+    // fingerprint of the SSH host key of the server:
+    // the name is different in the Transfer Daemon, which ignores
+    // `sshfp`
+    const json::value* const sshfp = transfer_spec.if_contains("sshfp");
+    const std::string fingerprint = sshfp != nullptr && sshfp->is_string() ? sshfp->as_string().c_str() : "";
+    transfer_spec.stable_erase("sshfp");
+    if (!fingerprint.empty()) {
+        transfer_spec["ssh_fingerprint"] = fingerprint;
+    }
+    return transfer_spec;
 }
 
 // process of the daemon
@@ -209,7 +220,25 @@ void TransferClient::create_config_file(const std::string& conf_file) const {
     }
 }
 
+void TransferClient::check_port_free() const {
+    // the destructor closes the connection
+    boost::asio::ip::tcp::iostream connection;
+    connection.expires_after(CONNECT_TIMEOUT);
+    connection.connect(_server_address, std::to_string(_server_port));
+    // after a timeout, the stream has no error, but it is not connected
+    boost::system::error_code ec;
+    connection.socket().remote_endpoint(ec);
+    if (!connection || ec) {
+        // nothing listens on this port
+        return;
+    }
+    throw std::runtime_error("Port already used: " + _server_address + ":" + std::to_string(_server_port));
+}
+
 void TransferClient::start_daemon() {
+    if (_configured_port != 0) {
+        check_port_free();
+    }
     // samples run at the same time do not share files
     _daemon_folder = _config.log_folder() / (_daemon_name + "." + random_uuid());
     create_private_folder(_daemon_folder);

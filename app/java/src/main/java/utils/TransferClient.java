@@ -12,6 +12,8 @@ import io.grpc.StatusException;
 import io.grpc.stub.BlockingClientCall;
 import java.io.File;
 import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.net.Socket;
 import java.net.URI;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
@@ -115,12 +117,32 @@ public final class TransferClient implements AutoCloseable {
     }
 
     /**
+     * Throw an exception if a server already listens on the port: the client would use that one.
+     *
+     * @throws IOException if the port is already used
+     */
+    private void checkPortFree() throws IOException {
+        try (Socket socket = new Socket()) {
+            socket.connect(
+                    new InetSocketAddress(serverAddress, serverPort),
+                    (int) TimeUnit.SECONDS.toMillis(CONNECT_TIMEOUT_SEC));
+        } catch (IOException e) {
+            // nothing listens on this port
+            return;
+        }
+        throw new IOException("Port already used: " + serverAddress + ":" + serverPort);
+    }
+
+    /**
      * Start the daemon, with its configuration, output and logs in a new folder of the log folder.
      *
      * @throws IOException if the daemon does not start
      * @throws InterruptedException if the wait is interrupted
      */
     private void startDaemon() throws IOException, InterruptedException {
+        if (configuredPort != 0) {
+            checkPortFree();
+        }
         // samples run at the same time do not share files. This folder is readable only by the user
         daemonFolder = Files.createTempDirectory(config.getLogFolder(), daemonName + ".");
         Path confFile = daemonFolder.resolve(daemonName + ".conf");
@@ -414,7 +436,15 @@ public final class TransferClient implements AutoCloseable {
         if (!result.has("transfer_spec")) {
             throw new IOException("No transfer spec in Node API response");
         }
-        return result.getJSONObject("transfer_spec");
+        JSONObject transferSpec = result.getJSONObject("transfer_spec");
+        // fingerprint of the SSH host key of the server: the name is different in the Transfer Daemon,
+        // which ignores `sshfp`
+        String fingerprint = transferSpec.optString("sshfp");
+        transferSpec.remove("sshfp");
+        if (!fingerprint.isEmpty()) {
+            transferSpec.put("ssh_fingerprint", fingerprint);
+        }
+        return transferSpec;
     }
 
     /**

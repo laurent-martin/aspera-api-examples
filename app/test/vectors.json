@@ -125,6 +125,16 @@
       "expected": { "direction": "send" }
     },
     {
+      "name": "fingerprint of the host key",
+      "response": { "transfer_specs": [{ "transfer_spec": { "direction": "send", "sshfp": "0123456789abcdef" } }] },
+      "expected": { "direction": "send", "ssh_fingerprint": "0123456789abcdef" }
+    },
+    {
+      "name": "no fingerprint",
+      "response": { "transfer_specs": [{ "transfer_spec": { "direction": "send", "sshfp": null } }] },
+      "expected": { "direction": "send" }
+    },
+    {
       "name": "error of the transfer request",
       "response": { "transfer_specs": [{ "error": { "code": 1, "user_message": "Not allowed" } }] },
       "error": "Node API error: Not allowed"

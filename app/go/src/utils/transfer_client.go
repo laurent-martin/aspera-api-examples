@@ -158,8 +158,25 @@ func (t *TransferClient) createConfigFile(confFile string) error {
 	return os.WriteFile(confFile, data, 0o644)
 }
 
+// checkPortFree returns an error if a server already listens on the port: the client would use that one.
+func (t *TransferClient) checkPortFree() error {
+	address := net.JoinHostPort(t.serverAddress, strconv.Itoa(t.serverPort))
+	connection, err := net.DialTimeout("tcp", address, connectTimeout)
+	if err != nil {
+		// nothing listens on this port
+		return nil
+	}
+	connection.Close()
+	return fmt.Errorf("Port already used: %s", address)
+}
+
 // startDaemon starts the daemon, with its configuration, output and logs in a new folder of the log folder.
 func (t *TransferClient) startDaemon() error {
+	if t.configuredPort != 0 {
+		if err := t.checkPortFree(); err != nil {
+			return err
+		}
+	}
 	// samples run at the same time do not share files
 	var err error
 	if t.daemonFolder, err = os.MkdirTemp(t.config.LogFolder, t.daemonName+"."); err != nil {
@@ -455,6 +472,12 @@ func TransferSpecFromSetup(response SetupResponse) (map[string]any, error) {
 	}
 	if transferSpec == nil {
 		return nil, errors.New("No transfer spec in Node API response")
+	}
+	// fingerprint of the SSH host key of the server: the name is different in the Transfer Daemon, which ignores `sshfp`
+	fingerprint, _ := transferSpec["sshfp"].(string)
+	delete(transferSpec, "sshfp")
+	if fingerprint != "" {
+		transferSpec["ssh_fingerprint"] = fingerprint
 	}
 	return transferSpec, nil
 }

@@ -5,6 +5,7 @@
 require 'fileutils'
 require 'grpc'
 require 'json'
+require 'socket'
 require 'timeout'
 require 'tmpdir'
 require 'uri'
@@ -83,10 +84,24 @@ module Utils
       File.write(conf_file, JSON.generate(config_info), encoding: 'UTF-8')
     end
 
+    # Raise an exception if a server already listens on the port: the client would use that one.
+    #
+    # @return [void]
+    def check_port_free
+      begin
+        Socket.tcp(@server_address, @server_port, connect_timeout: CONNECT_TIMEOUT_SEC).close
+      rescue SystemCallError, SocketError, IO::TimeoutError
+        # nothing listens on this port
+        return
+      end
+      raise "Port already used: #{@server_address}:#{@server_port}"
+    end
+
     # Start the daemon, with its configuration, output and logs in a new folder of the log folder.
     #
     # @return [void]
     def start_daemon
+      check_port_free unless @configured_port.zero?
       # samples run at the same time do not share files
       @daemon_folder = Dir.mktmpdir("#{@daemon_name}.", @config.log_folder)
       file_base = File.join(@daemon_folder, @daemon_name)
@@ -304,7 +319,12 @@ module Utils
       raise "Node API error: #{error['user_message']}" if error
       raise 'No transfer spec in Node API response' unless result.key?('transfer_spec')
 
-      result['transfer_spec']
+      transfer_spec = result['transfer_spec']
+      # fingerprint of the SSH host key of the server:
+      # the name is different in the Transfer Daemon, which ignores `sshfp`
+      fingerprint = transfer_spec.delete('sshfp')
+      transfer_spec['ssh_fingerprint'] = fingerprint unless fingerprint.to_s.empty?
+      transfer_spec
     end
 
     # Read the port of the daemon in its port file `transferd.<port>.optport`, in its `runtime_dir`.

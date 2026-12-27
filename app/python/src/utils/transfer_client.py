@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import signal
+import socket
 import subprocess
 import tempfile
 import time
@@ -91,8 +92,19 @@ class TransferClient:
         with open(conf_file, 'w', encoding='utf-8') as file:
             json.dump(config_info, file)
 
+    def check_port_free(self):
+        """Raise an exception if a server already listens on the port: the client would use that one."""
+        try:
+            socket.create_connection((self._server_address, self._server_port), CONNECT_TIMEOUT_SEC).close()
+        except OSError:
+            # nothing listens on this port
+            return
+        raise RuntimeError(f'Port already used: {self._server_address}:{self._server_port}')
+
     def start_daemon(self):
         """Start the daemon, with its configuration, output and logs in a new folder of the log folder."""
+        if self._configured_port != 0:
+            self.check_port_free()
         # samples run at the same time do not share files
         self._daemon_folder = tempfile.mkdtemp(prefix=f'{self._daemon_name}.', dir=self._config.log_folder)
         file_base = os.path.join(self._daemon_folder, self._daemon_name)
@@ -297,7 +309,12 @@ def transfer_spec_from_setup(response_data):
         raise RuntimeError(f'Node API error: {error.get("user_message")}')
     if 'transfer_spec' not in result:
         raise RuntimeError('No transfer spec in Node API response')
-    return result['transfer_spec']
+    transfer_spec = result['transfer_spec']
+    # fingerprint of the SSH host key of the server: the name is different in the Transfer Daemon, which ignores `sshfp`
+    fingerprint = transfer_spec.pop('sshfp', None)
+    if fingerprint:
+        transfer_spec['ssh_fingerprint'] = fingerprint
+    return transfer_spec
 
 
 def read_port_file(runtime_dir):
