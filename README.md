@@ -190,7 +190,7 @@ Each sample uses one product, and its parameters in the [configuration file](#co
 | `shares...` | `shares` | Your own Shares |
 | `faspex5...` | `faspex5` | Your own Faspex, with an API client: see [Faspex authentication](guide/README.md#authentication) |
 | `aoc...` | `aoc` | An Aspera on Cloud organization ([free trial](https://www.ibm.com/products/aspera)): see [Aspera on Cloud](#aspera-on-cloud) |
-| `cos...` | `cos` | A bucket of IBM Cloud Object Storage: see [COS credentials](#cos-credentials) |
+| `cos...` | `cos`, or `cos_service` for `cos_transfers` | A bucket of IBM Cloud Object Storage: see [COS credentials](#cos-credentials) |
 
 ## Running sample programs
 
@@ -554,11 +554,14 @@ ascli config preset set cos @: endpoint=<ENDPOINT> bucket=<BUCKET> crn=<CRN> api
 - `crn`: resource instance ID (CRN)
 - `apikey`: API key
 
-The sample `cos_transfers` uses service credentials instead of the endpoint, the CRN and the API key:
+The sample `cos_transfers` uses service credentials instead of the endpoint, the CRN and the API key.
+They are in a preset of their own, with the name `cos_service`: `ascli` refuses a preset with both.
 
 ```bash
-ascli config preset set cos @: region=<REGION> service_credentials=@json:@file:<SERVICE_CREDENTIAL_FILE>
+ascli config preset set cos_service @: bucket=<BUCKET> region=<REGION> service_credentials=@json:@file:<SERVICE_CREDENTIAL_FILE>
 ```
+
+To test it with `ascli`: `ascli --preset=cos_service cos ls`
 
 - `region`: region of the bucket
 - `service_credentials`: content of the JSON file of service credentials,

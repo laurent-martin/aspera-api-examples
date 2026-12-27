@@ -50,6 +50,14 @@ cos:
   bucket: "<BUCKET>"
   apikey: "<API_KEY>"
   crn: "<CRN>"
+cos_service:
+  _comment: "cos with service credentials, for cos_transfers: values of the JSON file of IBM Cloud"
+  bucket: "<BUCKET>"
+  region: us-south
+  service_credentials:
+    apikey: "<API_KEY>"
+    endpoints: https://control.cloud-object-storage.cloud.ibm.com/v2/endpoints
+    resource_instance_id: "<CRN>"
 local:
   _comment: "samples only: server_cmd (Go, JS, Rust)"
   file: "<FILE>"
