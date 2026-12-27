@@ -90,10 +90,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      # gRPC and protobuf from the system, other libraries from Conan (conanfile.txt)
+      # gRPC, protobuf and OpenSSL from the system, other libraries from Conan (conanfile.txt)
       - run: |
           sudo apt-get update
-          sudo apt-get install -y protobuf-compiler libprotobuf-dev libgrpc++-dev protobuf-compiler-grpc
+          sudo apt-get install -y protobuf-compiler libprotobuf-dev libgrpc++-dev protobuf-compiler-grpc libssl-dev
       - run: pip install conan
       # Conan packages depend on the OS, the CPU and the compiler version: they are part of the cache key
       - id: conan

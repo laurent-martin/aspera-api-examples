@@ -24,9 +24,9 @@ endif()
 message(STATUS "Using protobuf ${Protobuf_VERSION}")
 find_package(gRPC CONFIG REQUIRED)
 message(STATUS "Using gRPC ${gRPC_VERSION}")
-# Conan generates OpenSSLConfig.cmake: the package name is case-sensitive on Linux (not on macOS)
-find_package(OpenSSL CONFIG REQUIRED)
-message(STATUS "Using OpenSSL ${OpenSSL_VERSION}")
+# OpenSSL of the system, the same as gRPC: a program must not have two versions of it
+find_package(OpenSSL 3 REQUIRED)
+message(STATUS "Using OpenSSL ${OPENSSL_VERSION}")
 
 # Create the source directory where files will be gen_out
 set(gen_src_dir "${CMAKE_CURRENT_BINARY_DIR}/grpc_gen_src")
@@ -56,12 +56,16 @@ add_library(aspera_client ${gen_out_sources})
 target_include_directories(aspera_client SYSTEM PUBLIC "${gen_src_dir}")
 target_link_libraries(aspera_client PUBLIC protobuf::libprotobuf gRPC::grpc++)
 
-# Helper classes (header files only), and the libraries that they use
-add_library(utils INTERFACE)
-target_include_directories(utils INTERFACE src)
-target_compile_options(utils INTERFACE $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall -Wextra>)
-# the libraries of Conan are first: the folder of the system libraries (gRPC) may have other versions of Boost and OpenSSL
-target_link_libraries(utils INTERFACE
+# Helper classes: compiled once, for all samples
+add_library(utils
+  src/utils/configuration.cpp
+  src/utils/rest.cpp
+  src/utils/transfer_client.cpp
+)
+target_include_directories(utils PUBLIC src)
+target_compile_options(utils PUBLIC $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall -Wextra>)
+# the libraries of Conan are first: the folder of the system libraries (gRPC) may have another version of Boost
+target_link_libraries(utils PUBLIC
   Boost::headers
   Boost::filesystem
   Boost::json
@@ -70,10 +74,10 @@ target_link_libraries(utils INTERFACE
   Boost::process
   Boost::regex
   Boost::url
-  OpenSSL::SSL
-  OpenSSL::Crypto
   yaml-cpp::yaml-cpp
   aspera_client
+  OpenSSL::SSL
+  OpenSSL::Crypto
 )
 
 foreach(_sample ${samples})

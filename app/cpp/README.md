@@ -11,12 +11,13 @@ refer to [`conanfile.txt`](conanfile.txt).
 - [`cmake`](https://cmake.org/) 3.28 or newer
 - [`conan`](https://conan.io/) 2
 - the gRPC and protobuf libraries, `protoc` and `grpc_cpp_plugin`: [gRPC C++ Quickstart](https://grpc.io/docs/languages/cpp/quickstart/)
+- the OpenSSL library, 3 or newer, the same as gRPC: on macOS, `brew` installs it with gRPC
 - Python 3, only for `make lint` and `make format`: they install `clang-format` in `.venv`
 
 ```console
 macos$ brew install cmake conan protobuf grpc
-ubuntu$ sudo apt-get install build-essential cmake protobuf-compiler libprotobuf-dev libgrpc++-dev protobuf-compiler-grpc
-redhat$ sudo dnf install gcc-c++ cmake protobuf-compiler protobuf-devel grpc-devel grpc-plugins python3-pip
+ubuntu$ sudo apt-get install build-essential cmake protobuf-compiler libprotobuf-dev libgrpc++-dev protobuf-compiler-grpc libssl-dev
+redhat$ sudo dnf install gcc-c++ cmake protobuf-compiler protobuf-devel grpc-devel grpc-plugins openssl-devel python3-pip
 linux$ pip install conan
 ```
 
@@ -70,13 +71,17 @@ Each sample:
   `TransferClient::start_transfer_and_wait` ([`src/utils/transfer_client.hpp`](src/utils/transfer_client.hpp))
 - stops the daemon: the destructor of `TransferClient` calls `shutdown`, also on error
 
+The declarations are in the `.hpp` files, and the code in the `.cpp` files next to them:
+the helper classes are compiled once, for all samples.
+
 The function `run_sample`, called by `main`, logs the error of the sample and gives the exit code.
 
 The sample `minimal` does not use `TransferClient`: read it first to see the calls of the Transfer Daemon API.
 
 ## Libraries
 
-The libraries of `conanfile.txt` are used only by the samples: they are not required to use the Transfer Daemon SDK.
+OpenSSL and gRPC are the libraries of the system.
+The libraries of `conanfile.txt` (Boost and yaml-cpp) are used only by the samples: they are not required to use the Transfer Daemon SDK.
 Only the compiled Boost libraries used by the samples are built: see `[options]` in `conanfile.txt`.
 To use another compiled Boost library, remove its `without_` option.
 

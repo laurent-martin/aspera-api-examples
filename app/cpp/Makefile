@@ -4,7 +4,8 @@ include $(DIR_TOP)common.mak
 # location of sample code
 SRC=src/
 EXAMPLES=$(SRC)examples/
-CPP_FILES=$(wildcard $(EXAMPLES)*.cpp $(SRC)utils/*.hpp test/*.cpp)
+CPP_UTILS=$(wildcard $(SRC)utils/*.hpp $(SRC)utils/*.cpp)
+CPP_FILES=$(wildcard $(EXAMPLES)*.cpp test/*.cpp) $(CPP_UTILS)
 # executables are generated here
 CPP_BUILD_DIR=build/
 CMAKE_BUILD_TYPE=Release
@@ -26,7 +27,7 @@ CLANG_FORMAT_FLAG=$(CLANG_FORMAT_VENV).clang-format-$(CLANG_FORMAT_VERSION)
 # Run all samples
 all:: $(TEST_FLAGS)
 # Build and run one sample
-$(DIR_TESTED_FLAG)%: $(EXAMPLES)%.cpp $(wildcard $(SRC)utils/*.hpp) $(CPP_BUILD_DIR)Makefile $(GBL_FILE_SAMPLE) $(FILES_RUNTIME)
+$(DIR_TESTED_FLAG)%: $(EXAMPLES)%.cpp $(CPP_UTILS) $(CPP_BUILD_DIR)Makefile $(GBL_FILE_SAMPLE) $(FILES_RUNTIME)
 	$(SAMPLE_BEGIN)
 	cmake --build $(CPP_BUILD_DIR) --target $(notdir $@)
 	$(CPP_BUILD_DIR)$(notdir $@) $(GBL_FILE_SAMPLE)

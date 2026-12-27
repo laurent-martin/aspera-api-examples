@@ -1,7 +1,6 @@
 [requires]
 boost/1.90.0
 yaml-cpp/0.8.0
-openssl/3.5.10
 
 [options]
 # Build only the compiled Boost libraries that the samples use:
