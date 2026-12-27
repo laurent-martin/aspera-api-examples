@@ -7,6 +7,7 @@ The files of the command line are not used.
 """
 
 import logging as log
+import time
 
 from utils.configuration import Configuration
 from utils.rest import Rest
@@ -15,6 +16,33 @@ from utils.transfer_client import TransferClient
 # paths below the URL of Faspex
 FASPEX_API_PATH = '/api/v5'
 FASPEX_TOKEN_PATH = '/auth/token'
+# status of a package that will never be available
+PACKAGE_FAILED = ['failed', 'file_processing_failed', 'file_processing_timed_out', 'incorrect_transfer_spec', 'deleted']
+# max wait time for the package
+PACKAGE_TIMEOUT_SEC = 300
+# time between two checks of the package
+POLL_INTERVAL_SEC = 5
+
+
+def wait_package(faspex_api, package_id):
+    """
+    Wait until the files of a package are available.
+
+    :param faspex_api: REST client of Faspex
+    :param package_id: identifier of the package
+    """
+    deadline = time.monotonic() + PACKAGE_TIMEOUT_SEC
+    while True:
+        status = faspex_api.read(f'packages/{package_id}')['status']
+        log.info('Package: %s', status)
+        if status == 'completed':
+            return
+        if status in PACKAGE_FAILED:
+            raise RuntimeError(f'Package not available: {status}')
+        if time.monotonic() > deadline:
+            raise TimeoutError(f'Package not available after {PACKAGE_TIMEOUT_SEC} s')
+        time.sleep(POLL_INTERVAL_SEC)
+
 
 config = Configuration()
 transfer_client = TransferClient(config)
@@ -38,15 +66,20 @@ try:
 
     # the inbox has the packages received by the user, the last one first
     log.info('Getting last package')
-    packages = faspex_api.read('inbox/packages', {'status': 'completed', 'limit': 1})['packages']
+    packages = faspex_api.read('inbox/packages', {'limit': 1})['packages']
     if not packages:
         raise RuntimeError('No package received')
+    package_id = packages[0]['id']
+
+    # after the upload, Faspex processes the package: this can take one minute
+    log.info('Waiting for package')
+    wait_package(faspex_api, package_id)
 
     # no list of files in the request: all files of the package
     # transfer_type=connect: transfer spec for a web client, also usable by the Transfer Daemon
     log.info('Getting transfer spec')
     t_spec = faspex_api.create(
-        f'packages/{packages[0]["id"]}/transfer_spec/download', {}, {'transfer_type': 'connect', 'type': 'received'}
+        f'packages/{package_id}/transfer_spec/download', {}, {'transfer_type': 'connect', 'type': 'received'}
     )
     # not used by the Transfer Daemon
     t_spec.pop('authentication', None)

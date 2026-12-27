@@ -156,7 +156,7 @@ These samples exist in the 8 languages, with the same name, steps and messages:
 | `shares` | Shares, upload |
 | `shares_download` | Shares, download |
 | `faspex5` | Faspex, package with local files, sent to myself |
-| `faspex5_download` | Faspex, download of the last package received |
+| `faspex5_download` | Faspex, download of the last package received, when it is available |
 | `faspex5_remote` | Faspex, package from a shared folder to a shared inbox (no local transfer) |
 | `aoc` | Aspera on Cloud, package to a shared inbox |
 | `aoc_files` | Aspera on Cloud, files to the home folder of a workspace |

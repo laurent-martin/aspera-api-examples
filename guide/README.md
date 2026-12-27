@@ -1445,7 +1445,8 @@ API reference: [Faspex OpenAPI](../openapi/IBM%20Aspera%20Faspex%20API-5.0-enhan
 (see [API definitions](#api-definitions)).
 
 The sample `faspex5` implements the whole sequence.
-The sample `faspex5_download` receives the last package: execute it after `faspex5`, which sends a package to yourself.
+The sample `faspex5_download` receives the last package, when it is available:
+execute it after `faspex5`, which sends a package to yourself.
 The sample `faspex5_remote` sends a file of a shared folder to a shared inbox: the server transfers it.
 Implementations (same steps and same log messages in each language):
 
@@ -1502,6 +1503,9 @@ When the transfer is complete, Faspex sends an email notification to the recipie
 To receive a package, step 4 becomes `POST /api/v5/packages/{id}/transfer_spec/download?transfer_type=connect&type=received`,
 and the direction of the transfer spec is `receive`.
 List the packages received with `GET /api/v5/inbox/packages`: the last one is the first of the list.
+A package is in this list before its files are available: after the upload, Faspex processes it, and this can take one minute.
+Poll `GET /api/v5/packages/{id}` until `status` is `completed`, as the sample `faspex5_download` does.
+To list only the packages that are available, add `status=completed` to the query.
 With an empty object as body, the transfer spec is for all files of the package.
 
 Step 6 can use any transfer agent: Transfer Daemon, Web SDK, or the Node API of a server.
@@ -2038,6 +2042,7 @@ If a transfer works with `ascp` or `ascli` and not in your code, compare the two
 | `401` from `/auth/token` of Faspex | API client not set up, public key not configured for the user, or wrong `sub` | Check the client ID and secret, and that `sub` is `user:<USERNAME>` (see [Faspex](#faspex)) |
 | `401` from the token endpoint of AoC | Wrong `org`, `aud` or `sub`, or public key not set in the AoC user profile | Check the values with the `aoc` sample (see [Aspera on Cloud](#ibm-aspera-on-cloud)) |
 | The transfer works, but the package does not show the files (AoC) | Missing `tags`, or wrong `package_id` or `node_id` in them | Rebuild the transfer spec as in the `aoc` sample |
+| The transfer to Faspex works, but the recipient does not see the package | Faspex processes the package after the upload, this can take one minute | Wait until the `status` of the package is `completed` (see [Faspex](#faspex)) |
 | Faspex transfer spec refused by the Transfer Daemon | The `authentication` key was left in the transfer spec | Remove it, as the samples do |
 | Node API returns `{}` or an unexpected empty body | Some known errors have no error body | Treat an empty JSON as an error (see [Error Handling](#error-handling)) |
 | Certificate error calling an HTTPS API | Self-signed certificate on a test server | In the samples, set `insecure` to `true` in the preset of this server: see [Add a server](../README.md#add-a-server). In production, install the CA certificate: do not disable verification |

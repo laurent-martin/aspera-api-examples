@@ -3,15 +3,53 @@
 //! To have a package to receive, first execute the sample `faspex5`: it sends a package to myself.
 //! The files of the command line are not used.
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use samples::utils::configuration::Configuration;
 use samples::utils::rest::{AuthData, Rest};
 use samples::utils::transfer_client::TransferClient;
 use serde_json::json;
+use std::time::{Duration, Instant};
+use tokio::time::sleep;
 
 /// paths below the URL of Faspex
 const FASPEX_API_PATH: &str = "/api/v5";
 const FASPEX_TOKEN_PATH: &str = "/auth/token";
+/// status of a package that will never be available
+const PACKAGE_FAILED: [&str; 5] = [
+    "failed",
+    "file_processing_failed",
+    "file_processing_timed_out",
+    "incorrect_transfer_spec",
+    "deleted",
+];
+/// max wait time for the package
+const PACKAGE_TIMEOUT: Duration = Duration::from_secs(300);
+/// time between two checks of the package
+const POLL_INTERVAL: Duration = Duration::from_secs(5);
+
+/// Wait until the files of a package are available.
+///
+/// # Arguments
+/// * `faspex_api` - REST client of Faspex
+/// * `package_id` - identifier of the package
+async fn wait_package(faspex_api: &Rest, package_id: &str) -> Result<()> {
+    let deadline = Instant::now() + PACKAGE_TIMEOUT;
+    loop {
+        let package = faspex_api.read(&format!("packages/{package_id}"), &[]).await?;
+        let status = package["status"].as_str().context("No package status in response")?;
+        log::info!("Package: {status}");
+        if status == "completed" {
+            return Ok(());
+        }
+        if PACKAGE_FAILED.contains(&status) {
+            bail!("Package not available: {status}");
+        }
+        if Instant::now() > deadline {
+            bail!("Package not available after {} s", PACKAGE_TIMEOUT.as_secs());
+        }
+        sleep(POLL_INTERVAL).await;
+    }
+}
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -46,10 +84,12 @@ async fn run(config: &Configuration, transfer_client: &mut TransferClient<'_>) -
 
     // the inbox has the packages received by the user, the last one first
     log::info!("Getting last package");
-    let inbox = faspex_api
-        .read("inbox/packages", &[("status", "completed"), ("limit", "1")])
-        .await?;
+    let inbox = faspex_api.read("inbox/packages", &[("limit", "1")]).await?;
     let package_id = inbox["packages"][0]["id"].as_str().context("No package received")?;
+
+    // after the upload, Faspex processes the package: this can take one minute
+    log::info!("Waiting for package");
+    wait_package(&faspex_api, package_id).await?;
 
     // no list of files in the request: all files of the package
     // transfer_type=connect: transfer spec for a web client, also usable by the Transfer Daemon
