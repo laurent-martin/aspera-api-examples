@@ -62,7 +62,14 @@ SDK_ARCHIVE=$WORK_DIR/${SDK_URL##*/}
 curl -fsSL --retry 5 --connect-timeout 20 -o "$SDK_ARCHIVE" "$SDK_URL"
 mkdir "$WORK_DIR/sdk"
 case $SDK_ARCHIVE in
-	*.zip) unzip -q "$SDK_ARCHIVE" -d "$WORK_DIR/sdk";;
+	*.zip)
+		if command -v unzip > /dev/null; then
+			unzip -q "$SDK_ARCHIVE" -d "$WORK_DIR/sdk"
+		else
+			# Git Bash may not have unzip: the tar of Windows reads zip archives, the one of Git Bash does not
+			(cd "$WORK_DIR" && "$(cygpath "$SYSTEMROOT")/System32/tar.exe" -xf "${SDK_ARCHIVE##*/}" -C sdk)
+		fi
+		;;
 	*.tar.gz) tar -xzf "$SDK_ARCHIVE" -C "$WORK_DIR/sdk";;
 	*) echo "Unknown archive format: $SDK_ARCHIVE"; exit 1;;
 esac
