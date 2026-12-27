@@ -2,6 +2,7 @@
 
 use anyhow::Result;
 use samples::utils::configuration::{Configuration, basic_authorization, mask_secrets};
+use samples::utils::server::AsCmd;
 use samples::utils::transfer_client::{ascp_level, read_port_file, transfer_spec_from_setup};
 use serde_json::{Value, json};
 use std::path::Path;
@@ -167,4 +168,10 @@ fn test_transfer_spec_from_setup() {
     for vector in vectors("transfer_spec_from_setup") {
         check(vector, transfer_spec_from_setup(&vector["response"]));
     }
+}
+
+#[test]
+fn test_unsupported_ascmd_version() {
+    let error = AsCmd::local(3).err().unwrap();
+    assert_eq!(error.to_string(), "Unsupported ascmd version: 3");
 }

@@ -11,6 +11,9 @@ use url::Url;
 
 /// port of SSH on an HSTS, if not specified in the URL
 const SSH_DEFAULT_PORT: u16 = 33001;
+/// versions of the protocol of ascmd: both are supported, locally and on the server
+const LOCAL_PROTOCOL: u32 = 1;
+const REMOTE_PROTOCOL: u32 = 2;
 
 /// Execute file operations with ascmd.
 ///
@@ -51,7 +54,7 @@ fn execute_local(config: &Configuration) -> Result<()> {
     let file = config.param("local", "file", None)?;
     let folder = config.param("local", "folder", None)?;
     log::info!("Starting local ascmd");
-    let mut ascmd = AsCmd::local()?;
+    let mut ascmd = AsCmd::local(LOCAL_PROTOCOL)?;
     let result = execute_commands(&mut ascmd, &file, &folder);
     // always terminate ascmd, also on error
     ascmd.terminate();
@@ -77,6 +80,7 @@ fn execute_remote(config: &Configuration) -> Result<()> {
         server_url.port().unwrap_or(SSH_DEFAULT_PORT),
         &username,
         &password,
+        REMOTE_PROTOCOL,
     )?;
     let result = execute_commands(&mut ascmd, &file, &folder);
     // always terminate ascmd, also on error

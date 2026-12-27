@@ -226,6 +226,8 @@ fn log_level(level_name: &str) -> Result<LevelFilter> {
 fn setup_logs(level: LevelFilter) {
     let _ = env_logger::Builder::new()
         .filter_level(level)
+        // `Rest` already logs the HTTP requests
+        .filter_module("reqwest", LevelFilter::Warn)
         .format(|stream, record| {
             let level_name = match record.level() {
                 Level::Warn => "WARNING",

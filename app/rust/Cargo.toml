@@ -46,6 +46,12 @@ path = "src/examples/server.rs"
 name = "server_v2"
 path = "src/examples/server_v2.rs"
 [[bin]]
+name = "server_download"
+path = "src/examples/server_download.rs"
+[[bin]]
+name = "server_paths"
+path = "src/examples/server_paths.rs"
+[[bin]]
 name = "node"
 path = "src/examples/node.rs"
 [[bin]]
@@ -55,6 +61,9 @@ path = "src/examples/node_v2.rs"
 name = "shares"
 path = "src/examples/shares.rs"
 [[bin]]
+name = "shares_download"
+path = "src/examples/shares_download.rs"
+[[bin]]
 name = "faspex5"
 path = "src/examples/faspex5.rs"
 [[bin]]
@@ -63,6 +72,9 @@ path = "src/examples/faspex5_remote.rs"
 [[bin]]
 name = "aoc"
 path = "src/examples/aoc.rs"
+[[bin]]
+name = "aoc_files"
+path = "src/examples/aoc_files.rs"
 [[bin]]
 name = "server_cmd"
 path = "src/examples/server_cmd.rs"

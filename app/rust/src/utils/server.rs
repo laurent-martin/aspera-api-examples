@@ -10,10 +10,6 @@ use std::process::{Command, Stdio};
 
 /// command of the server that executes the file operations
 const ASCMD_COMMAND: &str = "ascmd";
-/// version of the protocol: option of the command
-const ASCMD_VERSION: &str = "-V2";
-/// first command of the protocol
-const ASCMD_SESSION_INIT: &str = "session_init --protocol=2";
 /// max wait time for each step of the SSH connection
 const SSH_CONNECT_TIMEOUT_MS: u32 = 10_000;
 
@@ -24,6 +20,7 @@ const TAG_SIZE: u8 = 3;
 const TAG_ERROR: u8 = 4;
 const TAG_INFO: u8 = 5;
 const TAG_SUCCESS: u8 = 6;
+// 7 is the end of the session: ascmd exits without sending it
 const TAG_MOUNTS: u8 = 8;
 const TAG_MD5SUM: u8 = 9;
 
@@ -104,12 +101,15 @@ pub struct AsCmd {
 impl AsCmd {
     /// Start ascmd on this computer.
     ///
+    /// # Arguments
+    /// * `protocol` - version of the protocol: 1 or 2
+    ///
     /// # Returns
     /// Ascmd client
-    pub fn local() -> Result<Self> {
+    pub fn local(protocol: u32) -> Result<Self> {
         let mut process = Command::new(ASCMD_COMMAND)
-            .arg(ASCMD_VERSION)
-            // this variable is set in an SSH session: here, ascmd is not started by SSH
+            .args(ascmd_arguments(protocol)?)
+            // ascmd exits if this variable of SSH sessions is not set: it can be empty
             .env("SSH_CLIENT", "")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -118,7 +118,7 @@ impl AsCmd {
         let stdin = process.stdin.take().context("No input for ascmd")?;
         let stdout = process.stdout.take().context("No output for ascmd")?;
         let wait = move || Ok(process.wait()?.code().unwrap_or(-1));
-        Self::new(Box::new(stdin), Box::new(stdout), Box::new(wait), ASCMD_SESSION_INIT)
+        Self::new(Box::new(stdin), Box::new(stdout), Box::new(wait), "", protocol)
     }
 
     /// Start ascmd on the server, through SSH.
@@ -128,10 +128,12 @@ impl AsCmd {
     /// * `port` - SSH port
     /// * `username` - transfer user
     /// * `password` - password of the user
+    /// * `protocol` - version of the protocol: 1 or 2
     ///
     /// # Returns
     /// Ascmd client
-    pub fn remote(host: &str, port: u16, username: &str, password: &str) -> Result<Self> {
+    pub fn remote(host: &str, port: u16, username: &str, password: &str, protocol: u32) -> Result<Self> {
+        let command = [&[ASCMD_COMMAND], ascmd_arguments(protocol)?].concat().join(" ");
         let mut session = ssh2::Session::new()?;
         session.set_timeout(SSH_CONNECT_TIMEOUT_MS);
         session.set_tcp_stream(TcpStream::connect((host, port)).context("Failed to connect to server")?);
@@ -142,9 +144,7 @@ impl AsCmd {
             .userauth_password(username, password)
             .context("Failed to connect to server")?;
         let mut channel = session.channel_session()?;
-        channel
-            .exec(&format!("{ASCMD_COMMAND} {ASCMD_VERSION}"))
-            .context("Failed to start ascmd")?;
+        channel.exec(&command).context("Failed to start ascmd")?;
         // no limit for the commands
         session.set_timeout(0);
         // stream 0: input and output of the command
@@ -154,9 +154,7 @@ impl AsCmd {
             channel.wait_close()?;
             Ok(channel.exit_status()?)
         };
-        // `--host`: to traverse a proxy
-        let session_init = format!("{ASCMD_SESSION_INIT} --host={host}");
-        Self::new(Box::new(stdin), Box::new(stdout), Box::new(wait), &session_init)
+        Self::new(Box::new(stdin), Box::new(stdout), Box::new(wait), host, protocol)
     }
 
     /// Create a client of ascmd, and start the protocol.
@@ -165,7 +163,8 @@ impl AsCmd {
     /// * `stdin` - input of ascmd
     /// * `stdout` - output of ascmd
     /// * `wait` - function that waits for the end of ascmd
-    /// * `session_init` - first command
+    /// * `host` - address of the server, to traverse a proxy, or empty
+    /// * `protocol` - version of the protocol: 1 or 2
     ///
     /// # Returns
     /// Ascmd client
@@ -173,11 +172,12 @@ impl AsCmd {
         stdin: Box<dyn Write>,
         stdout: Box<dyn Read>,
         wait: Box<dyn FnOnce() -> Result<i32>>,
-        session_init: &str,
+        host: &str,
+        protocol: u32,
     ) -> Result<Self> {
         let stdout = BufReader::new(stdout);
         let mut client = Self { stdin, stdout, wait };
-        if let Err(e) = client.execute(session_init, &[], &[TAG_INFO]) {
+        if let Err(e) = client.init_session(host, protocol) {
             // do not leave ascmd running
             client.terminate();
             return Err(e);
@@ -185,11 +185,30 @@ impl AsCmd {
         Ok(client)
     }
 
+    /// Start the protocol.
+    ///
+    /// # Arguments
+    /// * `host` - address of the server, to traverse a proxy, or empty
+    /// * `protocol` - version of the protocol: 1 or 2
+    fn init_session(&mut self, host: &str, protocol: u32) -> Result<()> {
+        // version 1 has no command to start the session
+        if protocol != 1 {
+            let mut command = format!("session_init --protocol={protocol}");
+            if !host.is_empty() {
+                command += &format!(" --host={host}");
+            }
+            self.send_command(&command)?;
+        }
+        // ascmd sends the information about the server when the session starts
+        self.read_result(&[TAG_INFO])?;
+        Ok(())
+    }
+
     /// Terminate ascmd with the command `as_exit`, and close the connection.
     pub fn terminate(mut self) {
         // if the command cannot be sent, ascmd ends when its input is closed
         if let Err(e) = self.send_command("exit") {
-            log::warn!("Failed to send command: {e}");
+            log::warn!("{e}");
         }
         drop(self.stdin);
         match (self.wait)() {
@@ -205,7 +224,11 @@ impl AsCmd {
     /// Information about the server
     pub fn info(&mut self) -> Result<ServerInfo> {
         let result = self.execute("info", &[], &[TAG_INFO])?;
-        let mut info = ServerInfo::default();
+        let mut info = ServerInfo {
+            // version 1 of the protocol does not send its number
+            protocol: 1,
+            ..Default::default()
+        };
         for field in read_items(&result.value)? {
             match field.tag {
                 1 => info.platform = field.text(),
@@ -364,7 +387,18 @@ impl AsCmd {
     fn execute(&mut self, command: &str, args: &[&str], expected_tags: &[u8]) -> Result<TlvItem> {
         let mut words = vec![command.to_string()];
         words.extend(args.iter().map(|arg| quote_argument(arg)));
-        self.send_command(&words.join(" ")).context("Failed to send command")?;
+        self.send_command(&words.join(" "))?;
+        self.read_result(expected_tags)
+    }
+
+    /// Read the result of a command, and return an error if the command failed.
+    ///
+    /// # Arguments
+    /// * `expected_tags` - possible tags of the result
+    ///
+    /// # Returns
+    /// Result of the command
+    fn read_result(&mut self, expected_tags: &[u8]) -> Result<TlvItem> {
         let result = TlvItem::read(&mut self.stdout).context("Failed to read result")?;
         if result.tag == TAG_ERROR {
             let fields = read_items(&result.value)?;
@@ -384,9 +418,10 @@ impl AsCmd {
     /// * `command` - command, without `as_` prefix
     fn send_command(&mut self, command: &str) -> Result<()> {
         log_dump("Ascmd command", format!("as_{command}"), Debug);
-        self.stdin.write_all(format!("as_{command}\n").as_bytes())?;
-        self.stdin.flush()?;
-        Ok(())
+        self.stdin
+            .write_all(format!("as_{command}\n").as_bytes())
+            .and_then(|()| self.stdin.flush())
+            .context("Failed to send command")
     }
 }
 
@@ -488,6 +523,21 @@ impl TlvItem {
             .as_slice()
             .try_into()
             .with_context(|| format!("Invalid length for tag {}: {length}", self.tag))
+    }
+}
+
+/// Get the arguments of ascmd for a version of the protocol.
+///
+/// # Arguments
+/// * `protocol` - version of the protocol: 1 or 2
+///
+/// # Returns
+/// Arguments of the command line
+fn ascmd_arguments(protocol: u32) -> Result<&'static [&'static str]> {
+    match protocol {
+        1 => Ok(&[]),
+        2 => Ok(&["-V2"]),
+        _ => bail!("Unsupported ascmd version: {protocol}"),
     }
 }
 

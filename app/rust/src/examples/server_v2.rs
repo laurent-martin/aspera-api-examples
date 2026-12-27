@@ -32,6 +32,8 @@ async fn run(config: &Configuration, transfer_client: &mut TransferClient<'_>) -
 
     // `direction` is relative to the client: `send` is an upload, `receive` is a download
     let mut t_spec = json!({
+        // optional: title of the transfer
+        "title": "Sample transfer",
         "direction": "send",
         "remote_host": server_url.host_str(),
         "session_initiation": {
@@ -41,6 +43,8 @@ async fn run(config: &Configuration, transfer_client: &mut TransferClient<'_>) -
                 "remote_password": config.param("server", "password", None)?,
             },
         },
+        // optional: cipher of the transfer
+        "security": {"cipher": "aes-256"},
         "assets": {
             "destination_root": config.param("server", "folder_upload", None)?,
         },
