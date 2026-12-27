@@ -68,6 +68,8 @@ class Configuration:
             raise ValueError(f'Invalid log level: {level_name}')
         show_secrets = self.param('misc', 'show_secrets', False)
         logging.basicConfig(format='%(levelname)-8s %(message)s', level=LOG_LEVELS[level_name], stream=sys.stderr)
+        # `Rest` already logs the HTTP requests
+        logging.getLogger('urllib3').setLevel(logging.WARNING)
 
     def param(self, section, name, default=None):
         """

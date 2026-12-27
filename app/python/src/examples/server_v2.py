@@ -31,6 +31,8 @@ try:
                 'remote_password': config.param('server', 'password'),
             },
         },
+        # optional: cipher of the transfer
+        'security': {'cipher': 'aes-256'},
         'assets': {
             'destination_root': config.param('server', 'folder_upload'),
         },

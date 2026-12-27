@@ -1,0 +1,117 @@
+#!/usr/bin/env python3
+"""
+Aspera on Cloud (AoC): upload files to the home folder of a workspace (application Files).
+"""
+
+import base64
+import logging as log
+
+from utils.configuration import Configuration
+from utils.rest import Rest
+from utils.transfer_client import TransferClient
+
+# API of AoC: https://developer.ibm.com/apis/catalog?search=%22aspera%20on%20cloud%20api%22
+AOC_API_URL = 'https://api.ibmaspera.com/api/v1'
+AOC_TOKEN_AUDIENCE = 'https://api.asperafiles.com/api/v1/oauth2/token'
+
+
+def lookup_by_name(aoc_api, endpoint, name, query=None):
+    """
+    Find a resource of AoC by its name.
+
+    :param aoc_api: REST client of AoC
+    :param endpoint: type of resource: `workspaces`, `dropboxes`...
+    :param name: name of the resource
+    :param query: additional query parameters, or none
+    :return: information about the resource
+    """
+    resources = aoc_api.read(endpoint, {**(query or {}), 'q': name})
+    if len(resources) != 1:
+        raise RuntimeError(f'Found {len(resources)} {endpoint} for {name}')
+    return resources[0]
+
+
+def generate_cookie(app, user_name, user_id):
+    """
+    Generate the transfer cookie of AoC, that identifies the application and the user.
+
+    :param app: AoC application, e.g. `files`
+    :param user_name: name of the user
+    :param user_id: identifier of the user: email
+    :return: cookie
+    """
+    encoded = [base64.b64encode(value.encode()).decode() for value in (app, user_name, user_id)]
+    return ':'.join(['aspera.aoc', *encoded])
+
+
+config = Configuration()
+transfer_client = TransferClient(config)
+
+try:
+    aoc_api = Rest(AOC_API_URL)
+    aoc_api.set_auth_bearer(
+        {
+            'token_url': f'{AOC_API_URL}/oauth2/{config.param("aoc", "org")}/token',
+            'key_pem_path': config.param('aoc', 'private_key'),
+            'client_id': config.param('aoc', 'client_id'),
+            'client_secret': config.param('aoc', 'client_secret'),
+            'iss': config.param('aoc', 'client_id'),
+            'aud': AOC_TOKEN_AUDIENCE,
+            'sub': config.param('aoc', 'user_email'),
+            'org': config.param('aoc', 'org'),
+        }
+    )
+    aoc_api.set_default_scope('user:all')
+
+    log.info('Getting user information')
+    user_info = aoc_api.read('self')
+
+    log.info('Getting workspace')
+    workspace_info = lookup_by_name(aoc_api, 'workspaces', config.param('aoc', 'workspace'))
+
+    # the node is the HSTS of the home folder of the workspace
+    log.info('Getting node information')
+    node_info = aoc_api.read(f'nodes/{workspace_info["home_node_id"]}')
+    folder_id = workspace_info['home_file_id']
+
+    # AoC does not provide the transfer spec: the client builds it, with a bearer token for the node
+    # tags of the transfer spec:
+    # - `node`: mandatory, HSTS authorizes the bearer token for this access key and folder
+    # - `app`, `files`: mandatory, AoC links the transfer to the folder
+    # - `usage_id`, `xfer_retry`: optional
+    log.info('Getting transfer spec')
+    t_spec = {
+        'direction': 'send',
+        'remote_host': node_info['host'],
+        'remote_user': 'xfer',
+        'ssh_port': 33001,
+        'fasp_port': 33001,
+        'token': aoc_api.bearer_authorization(f'node.{node_info["access_key"]}:user:all'),
+        'cookie': generate_cookie('files', user_info['name'], user_info['email']),
+        'create_dir': True,
+        'target_rate_kbps': 100000,
+        'tags': {
+            'aspera': {
+                'app': 'files',
+                'files': {
+                    'node_id': node_info['id'],
+                    'parentCwd': f'{node_info["id"]}:{folder_id}',
+                    'files_transfer_action': 'upload_file',
+                    'workspace_name': workspace_info['name'],
+                    'workspace_id': workspace_info['id'],
+                },
+                'node': {
+                    'access_key': node_info['access_key'],
+                    'file_id': folder_id,
+                },
+                'usage_id': f'aspera.files.workspace.{workspace_info["id"]}',
+                'xfer_retry': 3600,
+            },
+        },
+    }
+    config.add_sources(t_spec, 'paths')
+
+    log.info('Uploading files')
+    transfer_client.start_transfer_and_wait(t_spec)
+finally:
+    transfer_client.shutdown()
