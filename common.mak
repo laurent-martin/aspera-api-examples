@@ -61,16 +61,17 @@ list:
 # clean flags indicating test was run: force re-run of tests only
 clean_flags::
 	rm -f $(TEST_FLAGS)
-# delete flags, compiled files, and the folders of the daemons started by the samples (configuration, output, logs)
-clean:: clean_flags clean_daemon
-	rm -fr $(SYS_DIR_TMP)$(SDK_NAME_DAEMON).* $(SYS_DIR_TMP)aspera-scp-transfer*.log
+# delete flags and compiled files
+clean:: clean_flags
 	rm -fr $(DIR_TESTED_FLAG)
 # delete also installed dependencies and generated files: pristine state
 clobber:: clean
-# stop only the daemon started by the samples (other instances of transferd may run on the system):
+# stop the daemons started by the samples of all languages, and delete their folders (configuration, output, logs)
+# only the daemon of the samples (other instances of transferd may run on the system):
 # compare the executable path exactly (pkill -f would also match the shell running this command)
 clean_daemon:
 	ps -A -o pid= -o command= | awk -v exe='$(SDK_FILE_DAEMON)' '{p = $$2; gsub("/+", "/", p)} p == exe {system("kill " $$1)}'
+	rm -fr $(SYS_DIR_TMP)$(SDK_NAME_DAEMON).* $(SYS_DIR_TMP)$(SDK_NAME_DAEMON)_minimal.out
 $(GBL_DIR_TMP).exists:
 	mkdir -p $(GBL_DIR_TMP)
 	touch $@

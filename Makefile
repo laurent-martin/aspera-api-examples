@@ -9,7 +9,7 @@ template:
 all build test lint clean clobber clean_flags:: .checked_env
 	set -ex && for sec in $(SECTIONS); do make --directory=$$sec $@; done
 # Delete intermediate files
-clean::
+clean:: clean_daemon
 	find . -name \*.log -exec rm {} \;
 	rm -f aspera-api-examples.sln
 # Restore in pristine state

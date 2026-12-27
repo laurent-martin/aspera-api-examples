@@ -1,5 +1,6 @@
-# Build the samples of each language, without running them: no server and no secret required.
+# Build, test and lint the samples of each language, without running them: no server and no secret required.
 # Each job downloads the Transfer Daemon SDK, generates the gRPC stub code and compiles: `make build`.
+# `make test` runs the unit tests of the helper classes, `make lint` checks the format and the code.
 # It catches breakage on version upgrades (SDK, gRPC, protobuf, dependencies).
 name: build
 
@@ -25,7 +26,7 @@ jobs:
         with:
           python-version: "3.13"
       - run: make sdk PLATFORM="$PLATFORM"
-      - run: make -C app/python build
+      - run: make -C app/python build test lint
 
   js:
     runs-on: ubuntu-latest
@@ -35,7 +36,7 @@ jobs:
         with:
           node-version: "24"
       - run: make sdk PLATFORM="$PLATFORM"
-      - run: make -C app/js build
+      - run: make -C app/js build test lint
 
   go:
     runs-on: ubuntu-latest
@@ -45,11 +46,8 @@ jobs:
         with:
           go-version-file: app/go/go.mod
       - run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
-      - run: |
-          go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.10
-          go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@v1.5.1
       - run: make sdk PLATFORM="$PLATFORM"
-      - run: make -C app/go build
+      - run: make -C app/go build test lint
 
   java:
     runs-on: ubuntu-latest
@@ -64,7 +62,7 @@ jobs:
         with:
           gradle-version: "9.8.2"
       - run: make sdk PLATFORM="$PLATFORM"
-      - run: make -C app/java build
+      - run: make -C app/java build test lint
 
   ruby:
     runs-on: ubuntu-latest
@@ -74,17 +72,19 @@ jobs:
         with:
           ruby-version: "4.0"
       - run: make sdk PLATFORM="$PLATFORM"
-      - run: make -C app/ruby build
+      - run: make -C app/ruby build test lint
 
   rust:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      # tonic-prost-build calls protoc
-      - run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
+        with:
+          components: clippy, rustfmt
+      # tonic-prost-build calls protoc, ssh2 uses OpenSSL
+      - run: sudo apt-get update && sudo apt-get install -y protobuf-compiler libssl-dev pkg-config
       - run: make sdk PLATFORM="$PLATFORM"
-      - run: make -C app/rust build
+      - run: make -C app/rust build test lint
 
   cpp:
     runs-on: ubuntu-latest
@@ -105,7 +105,7 @@ jobs:
           path: app/cpp/.conan2
           key: ${{ steps.conan.outputs.key }}-${{ hashFiles('app/cpp/conanfile.txt', 'app/cpp/Makefile') }}
       - run: make sdk PLATFORM="$PLATFORM"
-      - run: make -C app/cpp build
+      - run: make -C app/cpp build test lint
       # Keep only the packages in the saved cache: remove the source and build folders
       - if: steps.cache.outputs.cache-hit != 'true'
         run: conan cache clean
@@ -120,7 +120,7 @@ jobs:
         with:
           dotnet-version: "10.0.x"
       - run: make sdk PLATFORM="$PLATFORM"
-      - run: make -C app/csharp build
+      - run: make -C app/csharp build test lint
 
   web:
     runs-on: ubuntu-latest
