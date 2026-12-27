@@ -107,8 +107,8 @@ Each row gives the client, the authorization, the guide section to read and the 
 | Transfer between two servers I own, without SSH accounts | Node API on the source server | Transfer token | [S6](#s6--start-a-server-server-transfer-with-node-api-and-transfer-token) | |
 | Follow or list the transfers of a server | Node API | Node user or access key | [S7](#s7--polling-on-transfer-status-on-node-api) | `cos_transfers` |
 | Send or receive a package with Faspex | Transfer Daemon, or Web SDK | Faspex OAuth bearer token, gives a transfer spec with token | [Faspex](#faspex) | `faspex5`, `faspex5_remote` |
-| Send or receive a package or files with Aspera on Cloud | Transfer Daemon, or Web SDK | AoC OAuth bearer token, then node bearer token | [Aspera on Cloud](#ibm-aspera-on-cloud), [A3](#a3--aspera-bearer-token-authorization) | `aoc` |
-| Use Aspera Shares | Transfer Daemon | Same as Node API | [Shares](#ibm-aspera-shares) | `shares` |
+| Send or receive a package or files with Aspera on Cloud | Transfer Daemon, or Web SDK | AoC OAuth bearer token, then node bearer token | [Aspera on Cloud](#ibm-aspera-on-cloud), [A3](#a3--aspera-bearer-token-authorization) | `aoc`, `aoc_files` |
+| Use Aspera Shares | Transfer Daemon | Same as Node API | [Shares](#ibm-aspera-shares) | `shares`, `shares_download` |
 | Use IBM Cloud Object Storage | Transfer Daemon | COS credentials | [README](../README.md#cos-credentials) | `cos`, `cos_node` |
 
 If the table does not settle it, answer these questions in order:
@@ -603,7 +603,7 @@ and the samples of [this repository](https://github.com/laurent-martin/aspera-ap
 | Scenario | Client | API | Authorization | Samples |
 |------------------------------------|---------------------------|------------------------|---------------|------------------------|
 | [S1](#s1--the-simplest-integration-start-a-transfer-with-a-script-and-ascp): script and `ascp` | Script | Command line | SSH | |
-| [S2](#s2--start-a-transfer-with-transfer-daemon-sdk-and-listen-for-events): application with Transfer Daemon SDK | Custom client application | Transfer Daemon gRPC | SSH | `minimal`, `server`, `server_v2` |
+| [S2](#s2--start-a-transfer-with-transfer-daemon-sdk-and-listen-for-events): application with Transfer Daemon SDK | Custom client application | Transfer Daemon gRPC | SSH | `minimal`, `server`, `server_v2`, `server_download`, `server_paths` |
 | [S3](#s3--start-a-transfer-in-a-web-browser): web browser | Web browser | Web SDK | Token | `web` |
 | [S4](#s4--start-a-server-server-transfer-with-node-api-and-ssh-credentials): server to server, SSH | Transfer Server | Node API | SSH | |
 | [S5](#s5--start-a-transfer-with-token-authorization): client and server applications | Custom client application | Transfer Daemon SDK, Node API | Token | `node`, `node_v2`, `shares` |
@@ -753,6 +753,8 @@ Samples of [this repository](../README.md#available-samples):
 - `server`: the same transfer, with the helper class `TransferClient`,
   which also creates the configuration file of `transferd`.
 - `server_v2`: the same as `server`, with a transfer spec version 2.
+- `server_download`: a download.
+- `server_paths`: folders and names of the files at destination.
 
 Equivalent with `ascli`, with the transfer agent `transferd` (option `--transfer=transferd`):
 

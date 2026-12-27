@@ -122,6 +122,8 @@ Only the idioms differ: naming case, end of the daemon (`finally`, `defer`, dest
 - **Documentation of functions**: the same text in every language (imperative sentence, same description of
   parameters and return value), in the native format of the language:
   Python reST (`:param x:`), Ruby YARD, JS JSDoc, Go GoDoc, Java Javadoc, Rust rustdoc, C# XML doc, C++ Doxygen.
+- **Keep unique code**: before you remove or simplify code, check that what it shows exists in another sample.
+  Else, move it to its own sample, at least in one language.
 - **Unit tests**: `make test` checks the helper functions with the data of `app/test/vectors.json`, shared by all languages.
   A change of behavior starts there.
 - **Format and lint**: `make format`, then `make lint` (also run by CI, as `make build` and `make test`).
