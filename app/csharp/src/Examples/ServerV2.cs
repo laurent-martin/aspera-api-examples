@@ -31,6 +31,8 @@ internal static class ServerV2
             // `direction` is relative to the client: `send` is an upload, `receive` is a download
             var tSpec = new JsonObject
             {
+                // optional: title of the transfer
+                ["title"] = "Sample transfer",
                 ["direction"] = "send",
                 ["remote_host"] = serverUrl.Host,
                 ["session_initiation"] = new JsonObject

@@ -106,6 +106,7 @@ internal static class Aoc
                 }),
                 ["name"] = PackageName,
                 ["note"] = "My package note",
+                // these two parameters can also be set later, with PUT packages/<id>
                 ["sent"] = true,
                 ["transfers_expected"] = TransferSessions,
             }))!;
