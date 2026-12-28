@@ -4,6 +4,8 @@
 # By default, the platform is the one of this computer. On Windows, execute this script in Git Bash.
 set -eo pipefail
 SDK_LOCATION_URL=https://ibm.biz/sdk_location
+# target of the redirection of the first URL, used if it does not answer
+SDK_LOCATION_FALLBACK_URL=https://raw.githubusercontent.com/IBM/aspera-cli/refs/heads/main/docs/sdk_location.yaml
 DIR_TOP=$(cd "$(dirname "$0")/.." && pwd)
 # get a path from config/paths.yaml
 project_path() {
@@ -38,18 +40,22 @@ if test -e "$SDK_DIR"; then
 	echo "The SDK in $SDK_DIR is not complete: delete this folder, and try again"
 	exit 1
 fi
+if ! SDK_LIST=$(curl -fsSL --connect-timeout 10 --max-time 30 $SDK_LOCATION_URL); then
+	echo "No answer from $SDK_LOCATION_URL, trying $SDK_LOCATION_FALLBACK_URL"
+	if ! SDK_LIST=$(curl -fsSL --retry 5 --connect-timeout 20 $SDK_LOCATION_FALLBACK_URL); then
+		echo "Failed to download the list of SDKs: $SDK_LOCATION_FALLBACK_URL"
+		exit 1
+	fi
+fi
 # latest version for the platform: YAML list of entries with keys version, platform, url (in any order)
-if ! SDK_URL=$(curl -fsSL --retry 5 --connect-timeout 20 $SDK_LOCATION_URL | awk -v platform="$PLATFORM" '
+SDK_URL=$(awk -v platform="$PLATFORM" '
   function flush() { if (pf == platform && url != "") print version, url; version = ""; url = ""; pf = "" }
   /^- / {flush(); sub(/^- /, "  ")}
   $1 == "version:" {version = $2}
   $1 == "platform:" {pf = $2}
   $1 == "url:" {url = $2}
   END {flush()}
-' | sort -V | tail -n1 | cut -d' ' -f2); then
-	echo "Failed to download the list of SDKs: $SDK_LOCATION_URL"
-	exit 1
-fi
+' <<< "$SDK_LIST" | sort -V | tail -n1 | cut -d' ' -f2)
 if test -z "$SDK_URL"; then
 	echo "No SDK found for platform: $PLATFORM, see $SDK_LOCATION_URL"
 	exit 1
