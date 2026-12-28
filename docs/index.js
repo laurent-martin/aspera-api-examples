@@ -21,6 +21,10 @@ const openApiSpecs = [
         specVersion: "Swagger 2.0",
     },
     {
+        filename: "IBM Aspera Node API-4.4.6-enhanced.yaml",
+        specVersion: "OpenAPI 3.1",
+    },
+    {
         filename: "IBM Aspera Node API-4.4.6.yaml",
         specVersion: "OpenAPI 3.0",
     },
