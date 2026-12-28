@@ -100,7 +100,8 @@ testVectors('read_file', (vector) => {
 testVectors('get_path', (vector) => {
     const config = configuration(['file']);
     if ('expected_end' in vector) {
-        assert.ok(config.getPath(vector.name).endsWith(vector.expected_end));
+        // Windows: the separator is `\`
+        assert.ok(config.getPath(vector.name).replaceAll('\\', '/').endsWith(vector.expected_end));
         return undefined;
     }
     return check(vector, () => config.getPath(vector.name));

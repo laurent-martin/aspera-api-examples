@@ -6,7 +6,8 @@ refer to the [`Gemfile`](Gemfile).
 ## Requirements
 
 - GNU make
-- Ruby 3.3 or newer, with Bundler: on Windows, <https://rubyinstaller.org/>
+- Ruby 3.3 or newer, with Bundler: on Windows, Ruby+Devkit 4.0 of <https://rubyinstaller.org/>
+  (the gem `grpc` is not precompiled for newer versions)
 
 `make` installs the gems with `bundle install`,
 and generates the gRPC stub code from `transferd.proto` with `grpc-tools`, in `src/grpc_aspera`.

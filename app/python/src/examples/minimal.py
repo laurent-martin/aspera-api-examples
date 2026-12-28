@@ -50,12 +50,13 @@ with open(daemon_out, 'wb') as out:
 try:
     # 2. Connect to the gRPC API of the daemon.
     #    Once the daemon listens, it creates the file transferd.<port>.optport in runtime_dir.
+    #    On Windows, its name is transferd.exe.<port>.optport: the port is just before the extension.
     deadline = time.monotonic() + STARTUP_TIMEOUT_SEC
     while not (port_files := glob.glob(os.path.join(daemon_folder, '*.optport'))):
         if daemon.poll() is not None or time.monotonic() > deadline:
             raise RuntimeError(f'Failed to start daemon, see: {daemon_out}')
         time.sleep(POLL_INTERVAL_SEC)
-    daemon_port = os.path.basename(port_files[0]).split('.')[1]
+    daemon_port = os.path.basename(port_files[0]).split('.')[-2]
     log.info('Connecting to daemon: %s:%s', DAEMON_ADDRESS, daemon_port)
     with grpc.insecure_channel(f'{DAEMON_ADDRESS}:{daemon_port}') as channel:
         client = transferd_grpc.TransferServiceStub(channel)

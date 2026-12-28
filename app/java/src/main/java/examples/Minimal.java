@@ -72,6 +72,7 @@ public final class Minimal {
         try {
             // 2. Connect to the gRPC API of the daemon.
             //    Once the daemon listens, it creates the file transferd.<port>.optport in runtime_dir.
+            //    On Windows, its name is transferd.exe.<port>.optport: the port is just before the extension.
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(STARTUP_TIMEOUT_SEC);
             Path portFile = null;
             while (portFile == null) {
@@ -87,7 +88,8 @@ public final class Minimal {
                     Thread.sleep(POLL_INTERVAL_MS);
                 }
             }
-            String daemonPort = portFile.getFileName().toString().split("\\.")[1];
+            String[] portFileParts = portFile.getFileName().toString().split("\\.");
+            String daemonPort = portFileParts[portFileParts.length - 2];
             LOGGER.info("Connecting to daemon: " + DAEMON_ADDRESS + ":" + daemonPort);
             channel = Grpc.newChannelBuilder(
                     DAEMON_ADDRESS + ":" + daemonPort, InsecureChannelCredentials.create())

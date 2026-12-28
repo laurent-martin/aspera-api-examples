@@ -38,6 +38,7 @@ daemon = Process.spawn(config.get_path('sdk_daemon'), '--config', daemon_conf, o
 begin
   # 2. Connect to the gRPC API of the daemon.
   #    Once the daemon listens, it creates the file transferd.<port>.optport in runtime_dir.
+  #    On Windows, its name is transferd.exe.<port>.optport: the port is just before the extension.
   deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + STARTUP_TIMEOUT_SEC
   until (port_file = Dir.glob('*.optport', base: daemon_folder).first)
     exited = Process.wait(daemon, Process::WNOHANG)
@@ -49,7 +50,7 @@ begin
 
     sleep(POLL_INTERVAL_SEC)
   end
-  daemon_port = port_file.split('.')[1]
+  daemon_port = port_file.split('.')[-2]
   Utils.log.info("Connecting to daemon: #{DAEMON_ADDRESS}:#{daemon_port}")
   client = Transferd::Api::TransferService::Stub.new("#{DAEMON_ADDRESS}:#{daemon_port}", :this_channel_is_insecure)
 

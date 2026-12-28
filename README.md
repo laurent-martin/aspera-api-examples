@@ -19,12 +19,19 @@ Sample code using IBM Aspera APIs for various IBM Aspera products and SDKs:
 Transfer a first file in a few minutes, with the public demo server of Aspera: you do not need your own server.
 On Windows, see [Windows](#windows).
 
+First, get a copy of this repository:
+
+```bash
+git clone https://github.com/laurent-martin/aspera-api-examples.git
+cd aspera-api-examples
+```
+
 **1. Install [`ascli`](https://github.com/IBM/aspera-cli)**, the command line tool for Aspera.
 
 On Windows and Linux (x86_64), take the portable package: it includes Ruby, there is nothing else to install.
 Download it from the [latest release](https://github.com/IBM/aspera-cli/releases/latest):
 `aspera-cli-<VERSION>-windows-x86_64-portable.zip` or `aspera-cli-<VERSION>-linux-x86_64-glibc2.28-portable.tgz`.
-Extract it, and add its folder to the `PATH` (on Windows: execute `add_to_path.cmd`, then open a new terminal).
+Extract it in a new folder, and add this folder to the `PATH` (on Windows: execute `add_to_path.cmd`, then open a new terminal).
 
 On macOS, install Ruby with [Homebrew](https://brew.sh/), then the gem:
 
@@ -225,11 +232,13 @@ to use another one, set the environment variable `DIR_TOP`.
 
 The `Makefile` files are for macOS and Linux.
 On Windows, use Git Bash (installed with [Git for Windows](https://gitforwindows.org/)), and execute the commands directly.
+Install the language that you use: Python 3.11 (select *Add python.exe to PATH*), .NET SDK 10 or Node.js 22.19, or newer.
+Then open a new terminal, to have these commands in the `PATH`.
 
-First, follow steps 1 and 2 of the [Quick start](#quick-start) in a Command Prompt (not in Git Bash).
-`ascp` requires the
-[Microsoft Visual C++ Redistributable (x64)](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist):
-install it if it is not already on the computer.
+First, get a copy of this repository, and follow steps 1 and 2 of the [Quick start](#quick-start), in a Command Prompt (not in Git Bash).
+The SDK includes the Microsoft runtime libraries that `ascp` needs.
+If `ascp` does not start, install the
+[Microsoft Visual C++ Redistributable (x64)](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist).
 
 Then, in Git Bash, download the SDK at the top of the repository:
 
@@ -238,6 +247,7 @@ tools/get_sdk.sh
 ```
 
 Then run a sample. The name of the file is new each time, because the demo server refuses to replace a file.
+The commands of each language start at the top of the repository.
 
 In Python:
 
@@ -361,7 +371,7 @@ ascli config preset set misc level debug
 - `misc.show_secrets`: secrets (passwords, tokens) are hidden in logs, unless it is `true`.
 - `trsdk.url` is the address of the Transfer Daemon, for example `grpc://127.0.0.1:55002`.
   If the port is zero (`0`), the default, the daemon chooses a free port.
-  Once it listens, it writes the port in the file `transferd.<port>.optport` of its `runtime_dir`.
+  Once it listens, it writes the port in the file `transferd.<port>.optport` (Windows: `transferd.exe.<port>.optport`) of its `runtime_dir`.
   The samples read the port in this file.
 - `web.port` and `httpgw.url` are used by the `web` example only.
 

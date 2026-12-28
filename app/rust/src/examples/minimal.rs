@@ -70,6 +70,7 @@ async fn main() -> Result<()> {
 async fn transfer(config: &Configuration, daemon: &mut Child, daemon_folder: &Path, daemon_out: &Path) -> Result<()> {
     // 2. Connect to the gRPC API of the daemon.
     //    Once the daemon listens, it creates the file transferd.<port>.optport in runtime_dir.
+    //    On Windows, its name is transferd.exe.<port>.optport: the port is just before the extension.
     let deadline = Instant::now() + STARTUP_TIMEOUT;
     let port_file = loop {
         let port_file = fs::read_dir(daemon_folder)?
@@ -84,7 +85,7 @@ async fn transfer(config: &Configuration, daemon: &mut Child, daemon_folder: &Pa
         sleep(POLL_INTERVAL).await;
     };
     let daemon_port = port_file
-        .split('.')
+        .rsplit('.')
         .nth(1)
         .context("No port in the name of the port file")?;
     log::info!("Connecting to daemon: {DAEMON_ADDRESS}:{daemon_port}");

@@ -98,6 +98,7 @@ func run() error {
 
 	// 2. Connect to the gRPC API of the daemon.
 	//    Once the daemon listens, it creates the file transferd.<port>.optport in runtime_dir.
+	//    On Windows, its name is transferd.exe.<port>.optport: the port is just before the extension.
 	deadline := time.Now().Add(startupTimeout)
 	var portFiles []string
 	for {
@@ -119,7 +120,8 @@ func run() error {
 		}
 		time.Sleep(pollInterval)
 	}
-	daemonPort := strings.Split(filepath.Base(portFiles[0]), ".")[1]
+	portFileParts := strings.Split(filepath.Base(portFiles[0]), ".")
+	daemonPort := portFileParts[len(portFileParts)-2]
 	slog.Info(fmt.Sprintf("Connecting to daemon: %s:%s", daemonAddress, daemonPort))
 	channel, err := grpc.NewClient(net.JoinHostPort(daemonAddress, daemonPort),
 		grpc.WithTransportCredentials(insecure.NewCredentials()))

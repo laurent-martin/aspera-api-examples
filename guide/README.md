@@ -494,8 +494,8 @@ Give it a configuration file with these keys (option `--config`), as the samples
 { "address": "127.0.0.1", "port": 0, "runtime_dir": "<NEW_FOLDER>" }
 ```
 
-Once it listens, `transferd` 1.1.7 and later creates the file `transferd.<port>.optport` in `runtime_dir`.
-Wait for this file, and take the port from its name.
+Once it listens, `transferd` 1.1.7 and later creates the file `transferd.<port>.optport` in `runtime_dir` (on Windows: `transferd.exe.<port>.optport`).
+Wait for this file, and take the port from its name: it is just before the extension.
 Without the key `fasp_management`, the port of the `ascp` processes is also a free one.
 Use a new `runtime_dir` for each daemon: it deletes this file when it stops on `SIGINT`, but not when it is killed.
 

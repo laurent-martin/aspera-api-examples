@@ -69,6 +69,10 @@ jobs:
           client.startup()
           client.shutdown()
           EOF
+          # sample of README.md: real transfer to the demo server
+          FILE=../../tmp/sample_$(date +%s).txt
+          date > $FILE
+          python src/examples/minimal.py $FILE
       - name: C#
         working-directory: app/csharp
         run: |

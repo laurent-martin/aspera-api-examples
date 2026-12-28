@@ -44,6 +44,7 @@ let client = null;
 try {
     // 2. Connect to the gRPC API of the daemon.
     //    Once the daemon listens, it creates the file transferd.<port>.optport in runtime_dir.
+    //    On Windows, its name is transferd.exe.<port>.optport: the port is just before the extension.
     const deadline = performance.now() + STARTUP_TIMEOUT_SEC * 1000;
     let portFile;
     while (!(portFile = (await readdir(daemonFolder)).find((name) => name.endsWith('.optport')))) {
@@ -52,7 +53,7 @@ try {
         }
         await sleep(POLL_INTERVAL_SEC * 1000);
     }
-    const daemonPort = portFile.split('.')[1];
+    const daemonPort = portFile.split('.').at(-2);
     logger.info(`Connecting to daemon: ${DAEMON_ADDRESS}:${daemonPort}`);
     // the stub code is generated at runtime from transferd.proto
     const proto = await protoLoader.load(config.getPath('proto'), PROTO_OPTIONS);

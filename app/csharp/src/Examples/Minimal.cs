@@ -76,6 +76,7 @@ internal static class Minimal
         {
             // 2. Connect to the gRPC API of the daemon.
             //    Once the daemon listens, it creates the file transferd.<port>.optport in runtime_dir.
+            //    On Windows, its name is transferd.exe.<port>.optport: the port is just before the extension.
             var elapsed = Stopwatch.StartNew();
             string[] portFiles;
             while ((portFiles = Directory.GetFiles(daemonFolder, "*.optport")).Length == 0)
@@ -86,7 +87,7 @@ internal static class Minimal
                 }
                 await Task.Delay(PollInterval);
             }
-            var daemonPort = Path.GetFileName(portFiles[0]).Split('.')[1];
+            var daemonPort = Path.GetFileName(portFiles[0]).Split('.')[^2];
             Log.Info($"Connecting to daemon: {DaemonAddress}:{daemonPort}");
             using var channel = GrpcChannel.ForAddress($"http://{DaemonAddress}:{daemonPort}");
             var client = new TransferService.TransferServiceClient(channel);

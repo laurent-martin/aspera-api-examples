@@ -46,6 +46,7 @@ void transfer(const utils::Configuration& config, process::process& daemon, cons
               const std::string& daemon_out) {
     // 2. Connect to the gRPC API of the daemon.
     //    Once the daemon listens, it creates the file transferd.<port>.optport in runtime_dir.
+    //    On Windows, its name is transferd.exe.<port>.optport: the port is just before the extension.
     const auto deadline = std::chrono::steady_clock::now() + STARTUP_TIMEOUT;
     std::filesystem::path port_file;
     while (port_file.empty()) {
@@ -62,7 +63,7 @@ void transfer(const utils::Configuration& config, process::process& daemon, cons
             std::this_thread::sleep_for(POLL_INTERVAL);
         }
     }
-    // the extension of `transferd.<port>` is `.<port>`
+    // without its extension, the name ends with `.<port>`
     const std::string daemon_port = port_file.stem().extension().string().substr(1);
     LOGGER(info) << "Connecting to daemon: " << DAEMON_ADDRESS << ":" << daemon_port;
     const auto channel = grpc::CreateChannel(DAEMON_ADDRESS + ":" + daemon_port, grpc::InsecureChannelCredentials());

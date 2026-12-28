@@ -55,10 +55,12 @@ class UtilsTest {
      */
     private static void check(JSONObject vector, Callable<Object> function) throws Exception {
         if (vector.has("error")) {
-            String message = assertThrows(Exception.class, function::call).getMessage();
+            // Windows: the separator is a backslash
+            String message =
+                    assertThrows(Exception.class, function::call).getMessage().replace('\\', '/');
             assertTrue(message.startsWith(vector.getString("error")), message);
         } else if (vector.has("expected_end")) {
-            assertTrue(function.call().toString().endsWith(vector.getString("expected_end")));
+            assertTrue(function.call().toString().replace('\\', '/').endsWith(vector.getString("expected_end")));
         } else if (vector.has("expected_start")) {
             assertTrue(function.call().toString().startsWith(vector.getString("expected_start")));
         } else if (vector.get("expected") instanceof JSONObject expected) {
