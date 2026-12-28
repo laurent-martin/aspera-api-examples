@@ -232,10 +232,12 @@ to use another one, set the environment variable `DIR_TOP`.
 
 The `Makefile` files are for macOS and Linux.
 On Windows, use Git Bash (installed with [Git for Windows](https://gitforwindows.org/)), and execute the commands directly.
-Install the language that you use: Python 3.11 (select *Add python.exe to PATH*), .NET SDK 10 or Node.js 22.19, or newer.
+Install the language that you use: Python 3.11, .NET SDK 10 or Node.js 22.19, or newer.
+In the installer of Python, select *Add python.exe to PATH*.
 Then open a new terminal, to have these commands in the `PATH`.
 
-First, get a copy of this repository, and follow steps 1 and 2 of the [Quick start](#quick-start), in a Command Prompt (not in Git Bash).
+First, get a copy of this repository, and follow steps 1 and 2 of the [Quick start](#quick-start),
+in a Command Prompt (not in Git Bash).
 The SDK includes the Microsoft runtime libraries that `ascp` needs.
 If `ascp` does not start, install the
 [Microsoft Visual C++ Redistributable (x64)](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist).
@@ -371,7 +373,8 @@ ascli config preset set misc level debug
 - `misc.show_secrets`: secrets (passwords, tokens) are hidden in logs, unless it is `true`.
 - `trsdk.url` is the address of the Transfer Daemon, for example `grpc://127.0.0.1:55002`.
   If the port is zero (`0`), the default, the daemon chooses a free port.
-  Once it listens, it writes the port in the file `transferd.<port>.optport` (Windows: `transferd.exe.<port>.optport`) of its `runtime_dir`.
+  Once it listens, it writes the port in the file `transferd.<port>.optport` of its `runtime_dir`
+  (Windows: `transferd.exe.<port>.optport`).
   The samples read the port in this file.
 - `web.port` and `httpgw.url` are used by the `web` example only.
 
