@@ -43,11 +43,7 @@ internal static class Faspex5
                 // `user:` asks for a token of this user
                 ["sub"] = $"user:{config.Param("faspex5", "username")}",
             });
-            // the scope `user:all`, and the read of the user preferences, are specific to the C# sample
-            await faspexApi.SetDefaultScopeAsync("user:all");
-
-            Log.Info("Getting user preferences");
-            await faspexApi.ReadAsync("account/preferences");
+            await faspexApi.SetDefaultScopeAsync();
 
             // this allocates a folder for the package on the storage
             // the type of a recipient is `user` by default: see faspex5_remote for a shared inbox
