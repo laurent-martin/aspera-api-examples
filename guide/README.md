@@ -74,7 +74,7 @@ For each API there are up to two kinds of files:
 
 | API | Files in this repository |
 |---|---|
-| Node API (HSTS, HSTE, ATS) | [4.4.6](../openapi/IBM%20Aspera%20Node%20API-4.4.6.yaml), [4.4.1](../openapi/IBM%20Aspera%20Node%20API-4.4.1.yaml) |
+| Node API (HSTS, HSTE, ATS) | [4.4.6 enhanced](../openapi/IBM%20Aspera%20Node%20API-4.4.6-enhanced.yaml), [4.4.6](../openapi/IBM%20Aspera%20Node%20API-4.4.6.yaml), [4.4.1](../openapi/IBM%20Aspera%20Node%20API-4.4.1.yaml) |
 | Faspex | [5.0 enhanced](../openapi/IBM%20Aspera%20Faspex%20API-5.0-enhanced.yaml), [5.0](../openapi/IBM%20Aspera%20Faspex%20API-5.0.json) |
 | Aspera on Cloud | [0.2.6 enhanced](../openapi/IBM%20Aspera%20on%20Cloud%20API-0.2.6-enhanced.yaml), [0.2.6](../openapi/IBM%20Aspera%20on%20Cloud%20API-0.2.6.yaml) |
 | Aspera on Cloud Automation | [1.0.5 enhanced](../openapi/IBM%20Aspera%20on%20Cloud%20Automation%20API-1.0.5-enhanced.yaml), [1.0.5](../openapi/IBM%20Aspera%20on%20Cloud%20Automation%20API-1.0.5.yaml) |
@@ -672,7 +672,7 @@ With the additional option `--log-level=debug`, the log shows the agent, the tra
 
 ```console
 ...
-DEBG transfer agent is a Aspera::Agent::Direct
+DEBG transfer agent is a Aspera::Plugins::Direct::Agent
 DEBG ts(json)Hash=
 {
   "remote_host": "hsts1.example.com",
@@ -737,6 +737,8 @@ The application makes these calls (the sample `minimal` does exactly these steps
    the daemon starts the transfer, and sends an event on each change, until the end of the transfer.
    Read the events until the status is `COMPLETED` (success), or `FAILED`, `CANCELED` or `UNKNOWN_STATUS` (error).
    The cause of an error is in `error`, or else in `transferInfo`.
+   If a source file is missing or cannot be read, the other files are transferred, but the final status is `FAILED`:
+   see the event `FILE_ERROR`, and the number of files in `transferInfo.filesFailed`.
 5. Stop `transferd`, if the application started it.
 
 To stop a running transfer, call `StopTransfer` with its transfer ID: each event has it (`transferId`).
@@ -924,13 +926,13 @@ Example of use with `ascli`: (for demonstration of use of API)
 ```shell
 ascli --url=ssh://hsts1.example.com:33001 \
   --username=<HSTS1_XFER_USER> --password=<HSTS1_XFER_PASSWORD> \
-  --transfer=node --transfer-info=@json:'{"url":"https://hsts2.example.com:9092",
+  --transfer=@json:'{"agent":"node","url":"https://hsts2.example.com:9092",
     "username":"<HSTS2_NODE_USER>","password":"<HSTS2_NODE_PASSWORD>"}' \
   --log-level=debug server download aspera-test-dir-tiny/200KB.1
 ```
 
 > [!NOTE]
-> Option `--transfer=node` tells `ascli` to start the transfer remotely.
+> The agent `node` in option `--transfer` tells `ascli` to start the transfer remotely.
 
 In this example, the remote server `hsts2.example.com` is used (as client) to download from server `hsts1.example.com`.
 
@@ -1021,14 +1023,14 @@ Example of use with `ascli`: (for demonstration of use of API)
 ```shell
 ascli --url=https://hsts1.example.com:9092 \
   --username=<HSTS1_NODE_USER> --password=<HSTS1_NODE_PASSWORD> \
-  --transfer=node --transfer-info=@json:'{"url":"https://hsts2.example.com:9092",
+  --transfer=@json:'{"agent":"node","url":"https://hsts2.example.com:9092",
     "username":"<HSTS2_NODE_USER>","password":"<HSTS2_NODE_PASSWORD>"}' \
   --log-level=debug node upload aspera-test-dir-tiny/200KB.1
 ```
 
 > [!NOTE]
-> Option `--transfer=node` tells `ascli` to start the transfer remotely,
-> on the node specified in `--transfer-info`, as client.
+> The agent `node` in option `--transfer` tells `ascli` to start the transfer remotely,
+> on the node specified by `url`, as client.
 > In this example, the remote server `hsts2.example.com` is used (as client) to upload to server `hsts1.example.com`.
 
 ### S7- Polling on transfer status on Node API
@@ -1321,6 +1323,12 @@ curl -s -u <HSTS2_NODE_USER>:<HSTS2_NODE_PASSWORD> \
 } } ] }
 ```
 
+`sshfp` is the fingerprint of the SSH host key of the server, if it is configured on the server
+(SHA-1, hexadecimal, without colons).
+With it, the client checks that it connects to the right server.
+The Transfer Daemon has another name for this parameter, `ssh_fingerprint`, and ignores `sshfp`:
+rename it, as the helper `transfer_spec_from_setup` of the samples does.
+
 Aspera Transfer tokens start with `AT` and end with `TA`.
 They are generated using the **Gen3** Node API (`/files/*_setup`).
 They can also be generated using the utility `astokengen`, but this shall be avoided (legacy).
@@ -1599,9 +1607,10 @@ sequenceDiagram
 Other OAuth grant types of AoC:
 
 - The basic grant type `password` (username and password) works only for local users, not for Google or SAML users.
-- The grant type `code` works for any user (local users, Google, SAML): it is an interactive login, in a browser.
+- The grant type `authorization_code` works for any user (local users, Google, SAML):
+  it is an interactive login, in a browser.
 
-With `grant_type=code`, the client is registered in AoC with a `redirect_uri`,
+With `authorization_code`, the client is registered in AoC with a `redirect_uri`,
 and AoC generates its client ID and secret.
 The client listens on the `redirect_uri` (a local TCP port), and opens a browser on the login address:
 
@@ -1613,7 +1622,7 @@ sequenceDiagram
     participant A as AoC API
     participant S as IBMid SSO
     C->>P: listen on the redirect_uri
-    C->>B: open https://api.ibmaspera.com/oauth2/<ORG>/authorize (with redirect_uri and scope)
+    C->>B: open https://api.ibmaspera.com/api/v1/oauth2/<ORG>/authorize<br/>(response_type=code, client_id, redirect_uri, scope)
     B->>A: load the login page (portal)
     Note over B: the user clicks on the Google authentication
     B->>+S: display the Google login page
@@ -1622,7 +1631,7 @@ sequenceDiagram
     B->>P: give the code to the client
     P-->>C: read the code
     C->>P: close the listening port
-    C->>+A: POST /oauth2/<ORG>/token (grant_type=code)
+    C->>+A: POST /oauth2/<ORG>/token (grant_type=authorization_code, code, redirect_uri)
     A-->>-C: bearer token
     C->>A: use the AoC API with the bearer token
 ```
@@ -1646,8 +1655,8 @@ Sending local files to a shared inbox, step by step (base URL: `https://api.ibma
 |---|---|---|
 | 1. Get an API token | `POST /oauth2/<ORG>/token`, JWT assertion, scope `user:all` | Bearer token for the AoC API |
 | 2. Get the user | `GET /self` | User name and email (for the cookie) |
-| 3. Find the workspace | `GET /workspaces?q=<NAME>` | Workspace `id` |
-| 4. Find the shared inbox | `GET /dropboxes?current_workspace_id=<ID>&q=<NAME>` | Shared inbox `id` |
+| 3. Find the workspace | `GET /workspaces?name=<NAME>` | Workspace `id` |
+| 4. Find the shared inbox | `GET /dropboxes?current_workspace_id=<ID>&name=<NAME>` | Shared inbox `id` |
 | 5. Create the package | `POST /packages` with `workspace_id`, `recipients` (type `dropbox`), `name`, `sent`, `transfers_expected` | Package `id`, `node_id`, `contents_file_id` |
 | 6. Get the node | `GET /nodes/{node_id}` | Node `host` and `access_key` |
 | 7. Get a node token | Same token request, scope `node.<ACCESS_KEY>:user:all` | Bearer token for the node |
@@ -1707,7 +1716,7 @@ It provides:
 `GET /info` returns the configuration of the node.
 Read it first: some nodes require specific key-value pairs in requests.
 
-API reference: [Node API OpenAPI](../openapi/IBM%20Aspera%20Node%20API-4.4.6.yaml)
+API reference: [Node API OpenAPI](../openapi/IBM%20Aspera%20Node%20API-4.4.6-enhanced.yaml)
 (see [API definitions](#api-definitions)): endpoints, parameters, request and response bodies (JSON), and status codes.
 
 ### Supported Node Types
@@ -1910,7 +1919,8 @@ With Gen3, filters are in the object `filters` of the body, except `case_sensiti
 - A name is a pattern for the **whole** name: use `*text*` to find names that contain a text.
 - With Gen3, a file is returned if it matches **one** of the `basenames`.
   With `/files/{id}/files`, it must match **all** the `name_glob[]`; with version `4.0`, **one** of them.
-- Set `case_sensitive` explicitly in `/files/browse`: it is `true` by default.
+  It must always match all the `name_iglob[]`.
+- Set `case_sensitive` explicitly in `/files/browse` and `/files/search`: it is `true` by default.
 - The brackets are part of the name of the Gen4 parameters: `?name_glob[]=*.mxf` (encode the query string).
 - The types are `file`, `directory` and `symbolic_link` with Gen3, `file`, `folder` and `link` with Gen4.
 - A size filter of `/files/browse` removes folders from the result.
@@ -2023,7 +2033,7 @@ A transfer involves three steps, and each one fails in its own way:
 3. **Move the data**: UDP between the two `ascp`.
    Failure: the session starts, but no data moves, or the rate is very low.
 
-Increase the log level, in this order:
+Get more information, in this order:
 
 | What | How |
 |---|---|
@@ -2031,6 +2041,8 @@ Increase the log level, in this order:
 | Transfer spec | Same: displayed at `debug` level |
 | `transferd` | `trsdk.level: debug`, and the files `transferd.log`, `.out` and `.err` of the daemon: the samples create them in a new folder `transferd.*` of the system temporary folder (paths displayed at `debug` level) |
 | `ascp` | `trsdk.ascp_level: debug` (or `trace`), or `ascp -DDL-` on the command line. The samples write the log `aspera-scp-transfer.log` in the same folder as the files of the daemon |
+| Names of the parameters of the transfer spec | gRPC call `Validate`: it answers without a connection to the server. Check also `unknownField`: it lists the misspelled parameters, and `valid` can be `true` with them. Do not log `error`: it contains the transfer spec, with its secrets |
+| Connection to the server, with SSH credentials | gRPC call `IsPeerReachable`: it tests the TCP port and the authentication, without a transfer. `error` gives the cause. It does not test the UDP port. Do not use it with a token: it answers that the authentication failed, also when the transfer works |
 | The same transfer spec, outside of your code | `ascli`, for example `ascli -N server --url=ssh://hsts1.example.com:33001 ...` (see [S1](#s1--the-simplest-integration-start-a-transfer-with-a-script-and-ascp)) |
 
 If a transfer works with `ascp` or `ascli` and not in your code, compare the two transfer specs.
@@ -2046,6 +2058,7 @@ If a transfer works with `ascp` or `ascli` and not in your code, compare the two
 | Authentication error with a [dynamic SSH key](#dynamic-ssh-keys) | The key is not registered or has expired, or the SSH server does not look up registered keys | Check that the registration returned `201`, or that `client_pubkey` is in the returned transfer spec. Then check `AuthorizedKeysCommand` in the configuration of the SSH server that listens on `ssh_port` |
 | `Insufficient permissions` or `Too many files open`, when sending to the demo server | A file with this name is already on the server, and it refuses to replace a file | Send a file with another name |
 | `normalize error Invalid resume policy` from the Transfer Daemon | Value of another tool, such as `sparse_csum` | Use `sparse_checksum`: see [S2](#s2--start-a-transfer-with-transfer-daemon-sdk-and-listen-for-events) |
+| `Remote host is not who we expected` | The SSH host key of the server is not the one of `ssh_fingerprint` in the transfer spec: wrong server, or wrong value in the configuration of the server | Check the address of the server, then the fingerprint in its `aspera.conf`. Do not remove the parameter: it proves the identity of the server |
 | HTTP Gateway or WebSocket session refused | These need a token: SSH credentials do not work | Use token authorization (see [A1](#a1--ssh-authentication)) |
 | The transfer starts then fails with a permission or access error | The destination is outside the docroot or storage root, the user cannot write there, or (bearer token) no permission was granted on the folder | Check the docroot or access key, the transfer user, and `POST /permissions` for the bearer token (see [A3](#a3--aspera-bearer-token-authorization)) |
 | `401` from `/auth/token` of Faspex | API client not set up, public key not configured for the user, or wrong `sub` | Check the client ID and secret, and that `sub` is `user:<USERNAME>` (see [Faspex](#faspex)) |

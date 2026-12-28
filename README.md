@@ -561,7 +561,7 @@ They are in a preset of their own, with the name `cos_service`: `ascli` refuses 
 ascli config preset set cos_service @: bucket=<BUCKET> region=<REGION> service_credentials=@json:@file:<SERVICE_CREDENTIAL_FILE>
 ```
 
-To test it with `ascli`: `ascli --preset=cos_service cos ls`
+To test it with `ascli`: `ascli -N --preset=cos_service cos node info`
 
 - `region`: region of the bucket
 - `service_credentials`: content of the JSON file of service credentials,
