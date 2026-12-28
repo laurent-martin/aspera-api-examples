@@ -166,6 +166,7 @@ These samples exist in some languages only:
 | Sample | Use case | Languages |
 | --- | --- | --- |
 | `node_files` | HSTS with the Node API, no transfer: create, list and delete folders | Python |
+| `aoc_download` | Aspera on Cloud, download of the last package of a shared inbox, when it is available | Python |
 | `cos` | IBM Cloud Object Storage, transfer spec V2 | Python, JS, Java |
 | `cos_node` | IBM Cloud Object Storage with the Node API, transfer spec V1 | Python |
 | `cos_transfers` | IBM Cloud Object Storage, list of the last transfers | Python |
@@ -345,7 +346,7 @@ ascli config preset set my_node folder_upload /my_folder
 | `server`, `node`, `shares`, `cos` | `folder_upload` | Destination folder. For Shares, it starts with the name of the share |
 | `server`, `shares` | `file_download` | File to download |
 | `faspex5` | `shared_folder_name`, `shared_folder_file`, `shared_inbox` | Source and recipient of the sample `faspex5_remote` |
-| `aoc` | `shared_inbox` | Recipient of the sample `aoc` |
+| `aoc` | `shared_inbox` | Recipient of the sample `aoc`, and source of the sample `aoc_download` |
 | `local` | `file`, `folder` | File and folder of this computer, for the sample `server_cmd` (section `local`, not a server) |
 
 The default values are in [`config/defaults.yaml`](config/defaults.yaml): do not change this file.
@@ -538,8 +539,6 @@ Add the workspace to use: `ascli config preset set my_aoc workspace <WORKSPACE>`
 - or one of the global client IDs: the one of Aspera Connect (Drive), or the one of the legacy `aspera` CLI:
   - client ID: `aspera.global-cli-client`
   - client secret: `<CLIENT_SECRET>`
-
-For example, to extract the ones of Aspera Connect (Drive): `strings asperaconnect|grep -B1 '^aspera\.drive$'`
 
 ## COS credentials
 

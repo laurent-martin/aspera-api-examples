@@ -622,7 +622,7 @@ and the samples of [this repository](https://github.com/laurent-martin/aspera-ap
 | [S6](#s6--start-a-server-server-transfer-with-node-api-and-transfer-token): server to server, token | Transfer Server | Node API | Token | |
 | [S7](#s7--polling-on-transfer-status-on-node-api): transfer status | | Node API | | |
 
-Other samples use the APIs of Aspera applications (`faspex5`, `faspex5_download`, `faspex5_remote`, `aoc`):
+Other samples use the APIs of Aspera applications (`faspex5`, `faspex5_download`, `faspex5_remote`, `aoc`, `aoc_download`):
 see [Aspera applications](#aspera-applications).
 
 ### S1- The simplest integration: start a transfer with a script and `ascp`
@@ -1604,14 +1604,9 @@ sequenceDiagram
     C->>N: use the Node API, or transfer, with the bearer token
 ```
 
-Other OAuth grant types of AoC:
-
-- The basic grant type `password` (username and password) works only for local users, not for Google or SAML users.
-- The grant type `authorization_code` works for any user (local users, Google, SAML):
-  it is an interactive login, in a browser.
-
-With `authorization_code`, the client is registered in AoC with a `redirect_uri`,
-and AoC generates its client ID and secret.
+Another OAuth grant type of AoC is `authorization_code`: an interactive login, in a browser.
+It works for any user (local users, Google, SAML).
+The client is registered in AoC with a `redirect_uri`, and AoC generates its client ID and secret.
 The client listens on the `redirect_uri` (a local TCP port), and opens a browser on the login address:
 
 ```mermaid
@@ -1680,6 +1675,18 @@ The transfer spec of step 8 contains:
 The `tags` are mandatory: `node` tells the transfer server which access key and folder the token authorizes,
 and `app` and `files` let AoC link the transfer to the package.
 `usage_id` and `xfer_retry` are optional.
+
+To receive a package of a shared inbox, as the sample [aoc_download.py](../app/python/src/examples/aoc_download.py) does:
+
+- Steps 1 to 4 are the same.
+- Step 5 gets the last package:
+  `GET /packages?workspace_id=<ID>&dropbox_id=<ID>&received=true&sort=-received_at&per_page=1`.
+- A new package is in this list at once, but AoC processes it after the upload.
+  Poll `GET /packages/{id}` until `complete` is `true`: this can take some seconds.
+- Steps 6 and 7 are the same.
+- In the transfer spec, `direction` is `receive`, `package_operation` is `download`,
+  and `files_transfer_action` is `download_package`.
+  `paths` has the files to receive (`.`: all files of the package), and `destination_root` is a local folder.
 
 Points to remember:
 

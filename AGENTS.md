@@ -16,7 +16,7 @@ the guide is long (about 2000 lines), and its sections are independent.
 | Understand a transfer, a transfer spec, roles | [guide: Concepts](guide/README.md#concepts) |
 | Choose a token type | [guide: Choosing the Right Token Type](guide/README.md#choosing-the-right-token-type) |
 | Send or receive with Faspex | [guide: Faspex](guide/README.md#faspex), samples `faspex5`, `faspex5_download`, `faspex5_remote` |
-| Send or receive with Aspera on Cloud | [guide: Aspera on Cloud](guide/README.md#ibm-aspera-on-cloud), samples `aoc` |
+| Send or receive with Aspera on Cloud | [guide: Aspera on Cloud](guide/README.md#ibm-aspera-on-cloud), samples `aoc`, `aoc_files`, `aoc_download` (Python) |
 | Call a REST API (parameters, schemas) | `openapi/` (prefer the `*-enhanced.yaml` files), not the guide: see [guide: API definitions](guide/README.md#api-definitions). Viewer: <https://ibm.biz/aspera_openapi> |
 | Start a transfer from code | Sample `minimal`: the Transfer Daemon API without helper. Other samples in `app/<language>/src/examples/`, helper classes in `app/<language>/src/utils/` |
 | Follow, stop or resume a transfer | Sample `server_resume`, [guide: S2](guide/README.md#s2--start-a-transfer-with-transfer-daemon-sdk-and-listen-for-events) |
